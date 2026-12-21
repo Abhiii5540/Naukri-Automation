@@ -1,15 +1,27 @@
 # Naukri Automation
 
-**Find relevant jobs, preview the matches and track every application from your Windows PC.** This Python and Playwright app checks Naukri recommendations and searches, gives recent vacancies priority, and keeps a daily record of what happened.
+**Naukri Automation finds matching jobs, applies on your behalf and shows you what still needs your attention.** It runs on your Windows PC using Python, Playwright and Chrome.
 
-[Try the offline demo](#try-the-offline-demo) · [Set up your account](#set-up-your-account) · [Customize matching](#customize-matching) · [Schedule a run](#schedule-a-run) · [Troubleshooting](#troubleshooting) · [Contribute](CONTRIBUTING.md)
+After a successful preview, you can run it once or schedule it for **8 AM IST**. If your PC is off at 8, the app can catch up later that day when you're signed in and online.
+
+## What happens during a live run
+
+1. **Résumé refresh.** The app checks your profile and application history. If you're below your daily limit, it re-uploads your approved PDF and verifies the upload.
+2. **Job search.** It checks recommendations first, then searches by keyword if needed. Jobs posted in the last 72 hours get priority.
+3. **Matching.** It filters by role, skills, experience and salary. Preferred locations rank higher, and jobs with undisclosed pay can still qualify.
+4. **Applications.** It skips known duplicates, prioritizes different employers and uses your saved answers for supported recruiter questions. The default limits are five applications per day and one per employer. You can adjust both.
+5. **Daily report.** Open the dashboard from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
 
 > [!IMPORTANT]
-> **Start with the demo or preview.** A live run re-uploads your approved résumé and can submit real applications, including screening answers, without asking about each job. Review your matches first. This independent project has no affiliation with Naukri. Check the platform's current terms and use automation only where permitted.
+> **Demo** uses fictional jobs. **Preview** checks real listings without uploading your résumé or applying. **Live mode** can submit applications and screening answers without asking you about each job.
+>
+> This independent project has no affiliation with Naukri. Check the platform's current terms and use automation only where permitted.
+
+[Try the offline demo](#try-the-offline-demo) · [Set up your account](#set-up-your-account) · [Customize matching](#customize-matching) · [Schedule a run](#schedule-a-run) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Contribute](CONTRIBUTING.md)
 
 ![Offline demo dashboard showing five confirmed applications at five employers, history verification and three daily reports](docs/report.png)
 
-*These screenshots come from the built-in demo. All jobs, employers and outcomes are fictional.*
+*In this fictional demo, 24 listings led to five confirmed applications at five employers. Three jobs required a visit to the employer’s website and one had an unanswered interview question.*
 
 ## Try the offline demo
 
