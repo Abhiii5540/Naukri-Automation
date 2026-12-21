@@ -1,0 +1,86 @@
+# Optional recruiter answers
+#
+# Copy this file to private/screening.toml and edit that copy only.
+# All examples are fictional and disabled. Replace the sample value, then
+# remove the leading # only for answers you approve sharing with employers.
+# To skip a question, leave the line commented. A false value sends “No”.
+# Keep the answers current, especially notice, offers and compensation.
+# Never put a password, OTP, browser cookie or identification number here.
+#
+# The app can send a saved fact to any matching recruiter question.
+# Unknown prompts and ambiguous choices go to the manual-review report.
+# Setup asks for your actual total experience. The app uses that number
+# for total experience questions even if you do not use this optional file.
+# Enter skill-specific experience in the separate table below.
+#
+# Work and availability
+# official_notice_days = 45
+# notice_negotiable = false
+# serving_notice = false
+# last_working_day = "2030-06-14"   # Only with serving_notice = true and a confirmed date.
+# immediate_joining = false
+# offer_in_hand = false
+# office_five_days = false
+# shift_24_7 = false
+# career_break = false              # Currently on a career break.
+# career_gap_months = 2             # Total historical gap, in whole months.
+# change_reason = "I want to work on data-intensive applications."
+#
+# Annual compensation in lakhs of Indian rupees. Current pay is optional.
+# These fields disclose the amounts in screening replies. Job search
+# salary preferences are separate.
+# expected_lpa = 16
+# current_lpa = 11.5
+#
+# Work locations and interviews
+# current_city = "Jaipur"
+# work_cities = ["Jaipur", "Pune"]  # In preference order.
+# relocate_india = true             # Authorizes general relocation anywhere in India.
+# preferred_move_only = true        # Restrict a single offered move to a preferred city.
+# relocation_cities = ["Pune"]      # Restricts only the multi-city relocation checklist.
+# f2f_only_city = "Jaipur"          # Yes in this city and No in other recognized Indian cities.
+# require_interview_venue = true    # Keep an unspecified venue for manual review.
+# decline_past_interview_dates = true
+#
+# Narrowly worded location questions. Enable only applicable lines.
+# ever_lived_in_mumbai = false
+# andheri_office = false
+# f2f_hyderabad_chennai = false
+# bengaluru_four_office_days_and_in_person_interviews = true
+#
+# Other questions
+# algorithms_rating_10 = 7
+# ai_assisted_development = true
+# ai_tools_statement = "I use an offline coding assistant to help outline tests."
+# llm_prompt_statement = "I have not integrated an LLM API into an application."
+# example_skills = ["Redis", "Vue"]  # Names only. Also enable [examples] below.
+#
+# Keep all the settings above before the tables below.
+# To use a table, uncomment its bracketed header and the approved entries.
+# Store years as decimals. A value of 1.5 means one year and six months.
+# A zero is an explicit answer. Omit technologies you prefer to review.
+# Do not list aliases twice or put more years than your total experience.
+#
+# [skill_years]
+# Java = 2
+# "Spring Boot" = 1.5
+# SQL = 2
+# "Node.js" = 0
+# "Docker and Kubernetes" = 0.5  # Combined experience is a separate question.
+#
+# Free-text replies are lists of complete statements. For each recognized
+# topic, the first version that fits the form's length limit is used.
+# Only include text you could send verbatim. Leave generic commented to
+# avoid a catch-all reply to unfamiliar technical subjects.
+#
+# [examples]
+# java = ["I wrote a Java service for online reservations.", "I built a reservation service."]
+# testing = ["I wrote tests for the reservation workflow."]
+# stack = ["I work with Java, PostgreSQL and Vue."]
+# ai_daily = ["I use coding suggestions as drafts and verify the results with tests."]
+# api_ai = ["I have not integrated an LLM API into an application."]
+# generic = ["I would be happy to discuss related work during an interview."]
+#
+# Other supported topic keys include jmeter, aws, automation, migration,
+# performance, banking, security, persistence, docker, devops, design,
+# microservices, rest, fullstack, react, sql, spring and tools.

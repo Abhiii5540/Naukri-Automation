@@ -1,0 +1,70 @@
+# Example policy for the Java / backend matcher. Run Setup.cmd to create config.toml.
+# This fictional profile is used by offline tests. Keep personal changes in config.toml.
+[account]
+name = "Example Candidate"
+resume = "Resume.pdf"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[filters]
+experience_years = 3.5
+# Optional extra whole years a range may contain. Setup uses only your actual years by default.
+allow_wider_experience = true
+range_years = [3, 4]
+broad_role_matching = true
+# Short numeric ranges like 8-20 are LPA in the listing's salary field only.
+bare_salary_ranges_lpa = true
+# Extra exact advertised requirements. Screening answers always use your actual years.
+allow_exact_years = [3, 4, 5]
+target_min_years = 3
+preferred_max_years = 4
+target_max_years = 5
+minimum_lpa = 18
+preferred_lpa = 19
+preferred_max_lpa = 21
+preferred_locations = ["Remote", "Bengaluru", "Pune"]
+# Ranking only. These entries do not generate screening answers.
+preferred_skills = ["Java", "Spring Boot", "Microservices", "Kafka", "REST", "SQL", "React", "Node.js"]
+# Empty custom_titles selects the built-in Java/backend matcher.
+custom_titles = []
+custom_skills = []
+exclude_titles = ["Intern", "Trainee", "Trainer"]
+
+[run]
+# Nationwide. Search terms discover jobs. matching.py decides on each job.
+recommended = true
+queries = [
+    "Java Developer", "Java Backend Developer", "Spring Boot Developer",
+    "Software Developer Java Spring Boot", "Full Stack Developer React",
+    "Full Stack Developer Node JS", "Java Full Stack Developer React",
+    "Technical Consultant Java"
+]
+pages_per_query = 2
+# Search Naukri's overlapping 15-25, 25-50 and 50-75 lakh bands too.
+# Missing pay is allowed. The matching policy checks minimum_lpa separately.
+salary_pages_per_query = 1
+salary_queries = ["Java Developer", "Java Backend Developer", "Spring Boot Developer", "Full Stack Developer React"]
+# Naukri uses whole years for search. Apply the configured range and exact-year checks to each listing.
+experience_pages_per_query = 2
+priority_pages = 5
+priority_queries = [
+    "Java Developer", "Java Backend Developer", "Spring Boot Developer",
+    "Java Microservices Developer", "Java Full Stack Developer React"
+]
+additional_queries = [
+    "Java Microservices Developer", "Java Software Engineer", "Java API Developer",
+    "Core Java Developer", "Java Backend Engineer", "Java Spring Boot Microservices",
+    "Java J2EE Developer", "Full Stack Java Developer", "Java Spring Boot Engineer",
+    "Java Full Stack Engineer", "Springboot Developer", "Backend Developer Java", "Java React Developer",
+    "MERN Stack Developer", "React Node JS Developer", "Backend Engineer Spring Boot", "Java Web Developer",
+    "Java Application Developer", "Software Engineer Java", "Technical Consultant"
+]
+# If the first results fall short, check more experience-filtered pages
+# for new employers before considering a second or third kind of role.
+expansion_last_page = 20
+max_per_employer = 3
+# Count confirmed applications and reserve room for ambiguous submissions.
+# Unfinished forms stay in the report without consuming a submission slot.
+max_submissions = 50
+timeout_seconds = 20
+# Runs stop after four hours or at IST midnight, whichever comes first. Previews have 40 minutes.
+max_minutes = 240
