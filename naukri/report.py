@@ -358,6 +358,13 @@ def _listing(row, flag, note):
     if row.get("answered"):
         source_line += f'<small>Screening answers sent \u00b7 {_html(row["answered"])}</small>'
     flag_line = f'<small class="caution">{_html(flag)}</small>' if flag else ""
+    if row.get("match"):
+        from .score_report import basis, scores
+        rule, semantic, hybrid = scores(row)
+        def points(value):
+            return "—" if value is None else f"{value:g}"
+        source_line += (f'<small><b>Rule {points(rule)}/109 · Semantic {points(semantic)}/100'
+                        f' · Hybrid {points(hybrid)}/100</b> · {_html(basis(row))}</small>')
     note_line = f'<p class="note">{_html(note)}</p>' if note else ""
     if row.get("status") == "confirmed" and row.get("history_verified"):
         note_line = '<p class="note">Verified in Naukri Application History.</p>'
@@ -478,6 +485,19 @@ def render(report: dict, *, manual_review_name: str = "") -> str:
                      '<a href="https://www.naukri.com/myapply/historypage" target="_blank" '
                      'rel="noopener noreferrer">Check Naukri Application History</a>'
                      f'{checklist}<a href="#companies">Company site roles</a></nav>')
+        if report.get("score_exports"):
+            from .score_report import score_link
+            info = report["score_exports"]
+            record = dict(day=report["day"], comparison=info)
+            links = " ".join([score_link(record, label="Compare all jobs"),
+                              score_link(record, "csv", "Match scores CSV")])
+            note = ("Historical estimate from saved fields and titles only. "
+                    "Original scores and full descriptions were not saved." if info.get("limited") else
+                    "Hybrid uses 60% résumé similarity and 40% normalized rule points. "
+                    "A dash means no score was available.")
+            parts.append(f'<section><div class="head"><h2>Match scores · Comparison only</h2>'
+                         f'<p>{_html(info.get("reason") or note)} Application decisions are unchanged.</p>'
+                         f'<nav class="sources">{links}</nav></div></section>')
         morning_note = _morning_note(report)
         if morning_note:
             parts.append(f'<p class="sources"><strong>Morning run</strong> {_html(morning_note)}</p>')

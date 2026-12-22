@@ -1,0 +1,6 @@
+# Optional. Install only in private/matcher-env using python -m naukri.matcher_files.
+numpy==2.4.6; python_version == "3.11"
+numpy==2.5.5; python_version >= "3.12"
+onnxruntime==1.32.0
+tokenizers==0.23.3
+pypdf==6.21.4

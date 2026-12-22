@@ -199,7 +199,7 @@ def search_plan(opts, filters, *, live):
 
 
 def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
-        resume_after_check=False, catch_up=False, renew_login=None):
+        resume_after_check=False, catch_up=False, renew_login=None, observations=None):
     start = clock().astimezone(IST)
     day = start.date().isoformat()
     # A manual run must name the current IST date and shares the daily reservation.
@@ -580,6 +580,9 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     card = pair[1]
                     tab = tab_order.setdefault(source_for[card.url], len(tab_order)) if recommended else 0
                     d = evaluate(card, filters)
+                    if observations is not None:
+                        # Read-only copies for the report. Never feed model results into sorting.
+                        observations[card.url] = (card, "card", d.score)
                     return (freshness(card.posted, as_of), -tab,
                             {"apply": 2, "review": 1, "skip": 0}[d.action], d.score)
 
@@ -727,6 +730,8 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                         raise Blocked("Repeated job page verification failures. Check site layout.")
                     continue
                 detail_failures = 0
+                if observations is not None and job.status != "closed":
+                    observations[job.url] = (job, "description", 0)
                 if checked is not None and job != checked:
                     record(job, "review", "Listing changed before the next employer pass.")
                     continue
@@ -743,9 +748,13 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     continue
                 if job.status == "external" or (live and ident in getattr(site,"external_history",set())):
                     external = evaluate_external(job, filters)
+                    if observations is not None:
+                        observations[job.url] = (job, "description", external.score)
                     record(job, "external" if external.action == "review" else "skip", external.reason)
                     continue
                 result = evaluate(job, filters)
+                if observations is not None:
+                    observations[job.url] = (job, "description", result.score)
                 if result.action != "apply":
                     hide = result.reason.startswith(("Experience range extends beyond",
                                                      "Listing gives a wider", "Experience range starts below"))

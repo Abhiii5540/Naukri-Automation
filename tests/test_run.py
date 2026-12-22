@@ -56,6 +56,39 @@ class RunnerTests(unittest.TestCase):
     def execute(self, day=TIME, live=True):
         return run(self.store, self.cfg, self.launch, live=live, clock=lambda: day)
 
+    def test_comparison_cannot_influence_calls_order_or_saved_receipts(self):
+        from naukri.matching import evaluate
+        card = replace(JOB, description="Short summary on the card")
+        other = replace(card, url=JOB.url[:-1]+"4", company="Other",
+                        title="Java Developer", experience="10-15 Yrs")
+        self.site.recommended.return_value = [other, card]
+        self.site.search.return_value = [card, other]
+        self.site.details.side_effect = lambda job: replace(job, description="Unique private Java job text")
+        baseline = self.execute()
+        self.assertEqual(self.site.apply.call_count, 1)
+        def actions():
+            # Each run creates a fresh temporary folder for the identical upload.
+            return [(name, (args[0].name,) if name == "refresh_resume" else args, kwargs)
+                    for name, args, kwargs in self.site.method_calls]
+        expected_actions = actions()
+        self.site.reset_mock()
+        second = LocalStore(self.store.root / "other")
+        second.put("resume.pdf", PDF)
+        second.put("session.json", encode(SESSION))
+        observations = {}
+        compared = run(second, self.cfg, self.launch, live=True, clock=lambda: TIME,
+                       observations=observations)
+        self.assertEqual(actions(), expected_actions)
+        self.assertEqual(baseline, compared)
+        for key in ("history.json", "latest.json", "runs/2026-12-17.json"):
+            self.assertEqual(self.store.get(key)[0], second.get(key)[0])
+            self.assertNotIn(b"Unique private Java job text", second.get(key)[0])
+        job, source, score = observations[card.url]
+        self.assertEqual((source, job.description), ("description", "Unique private Java job text"))
+        self.assertEqual(score, evaluate(job, self.cfg["filters"]).score)
+        self.assertGreater(score, 0)
+        self.assertEqual(observations[other.url][1], "card")
+
     def partial_morning(self):
         first = self.execute()
         first.update(prior_history_excluded=48, state="partial", errors=["History reconciled."])

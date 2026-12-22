@@ -8,6 +8,8 @@ from datetime import date
 
 from .companies import employer_key
 from .report import _CSS, _cell, _display_date, _html, _morning_note, _periods, _rows, _sessions, _url
+from .score_report import (SCORE_HEADINGS, SCORE_STYLE, basis, publish_comparison, score_cells,
+                           score_link, scores, summary)
 from .storage import LocalStore
 
 
@@ -39,6 +41,9 @@ def _snapshot(report):
         employers.add(employer_key(name))
         roles.append(dict(company=name, title=row.get("title"), url=url,
                           history=bool(row.get("history_verified"))))
+        if report.get("comparison"):
+            roles[-1]["scores"] = scores(row)
+            roles[-1]["basis"] = basis(row)
     employers.discard("(undisclosed)")
     target = report.get("submission_target", 50)
     state = report.get("state")
@@ -105,18 +110,21 @@ td:nth-child(2){overflow-wrap:anywhere}
 """
 
 
-def _listing(role):
+def _listing(role, compare=False):
     url = _url(role)
     link = (f'<a class="id" target="_blank" rel="noopener noreferrer" href="{_html(url)}">'
             f'{url.rsplit("-", 1)[-1]}</a>') if url else "Unavailable"
     proof = "Application history" if role["history"] else "Naukri confirmation"
-    return (f'<tr><td><strong>{_html(role["company"])}</strong></td><td>{_html(role["title"])}</td>'
-            f'<td data-label="Job ID">{link}</td><td>{proof}</td></tr>')
+    cells = score_cells(role.get("scores", [None] * 3)) if compare else ""
+    source = f'<small>{_html(role["basis"])}</small>' if compare and role.get("basis") else ""
+    return (f'<tr><td><strong>{_html(role["company"])}</strong></td><td>{_html(role["title"])}{source}</td>'
+            f'{cells}<td data-label="Job ID">{link}</td><td>{proof}</td></tr>')
 
 
 def _day_row(record):
     day = date.fromisoformat(record["day"])
     key = day.isoformat()
+    comparison = score_link(record, label="Scores")
     stamp = f'<small>{_html(record["run"])} · {_html(record["started"])}</small>'
     split = ""
     if record.get("catchup_started"):
@@ -131,7 +139,7 @@ def _day_row(record):
     <td data-label="Employers">{int(record['employers'])}</td>
     <td data-label="Other entries">{int(record['other'])}</td>
     <td>{_html(record['outcome'])}<small>Résumé · {_html(record['resume'])}</small></td>
-    <td><a href="{key}-applications.csv">Applications</a> · <a href="{key}-company-sites.csv">Company sites</a></td></tr>"""
+    <td><a href="{key}-applications.csv">Applications</a> · <a href="{key}-company-sites.csv">Company sites</a>{' · ' + comparison if comparison else ''}</td></tr>"""
 
 
 def _render(days, sheet):
@@ -152,14 +160,16 @@ def _render(days, sheet):
     morning = (f'<p><strong>Morning run</strong> {_html(newest["morning_note"])}</p>'
                if newest.get("morning_note") else "")
     history = "".join(_day_row(record) for record in days)
-    jobs = "".join(_listing(role) for role in sorted(newest["roles"], key=lambda x: x["company"].casefold()))
+    compare = bool(newest.get("comparison"))
+    headings = SCORE_HEADINGS if compare else ""
+    jobs = "".join(_listing(role, compare) for role in sorted(newest["roles"], key=lambda x: x["company"].casefold()))
     if not jobs:
-        jobs = '<tr><td colspan="4">No confirmed applications in this run.</td></tr>'
+        jobs = f'<tr><td colspan="{7 if compare else 4}">No confirmed applications in this run.</td></tr>'
     detail = f'<p>{_html(newest["note"])}</p>' if newest.get("note") else ""
     return f"""<!doctype html>
 <html lang="en-IN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="referrer" content="no-referrer"><title>Naukri · Daily applications</title><style>{_CSS}{_STYLES}</style></head>
+<meta name="referrer" content="no-referrer"><title>Naukri · Daily applications</title><style>{_CSS}{_STYLES}{SCORE_STYLE if compare else ""}</style></head>
 <body><main><header>
 <div class="flex"><span class="brand">Naukri / Daily applications</span><span class="{badge}">{_html(newest['outcome'])}</span></div>
 <h1>{count} of {target} applications confirmed</h1>
@@ -169,28 +179,34 @@ def _render(days, sheet):
 <nav><a href="{key}.html">Full run report</a>
 <a href="https://www.naukri.com/myapply/historypage" target="_blank" rel="noopener noreferrer">Check Naukri history ↗</a>
 <a href="{key}-filters.html">Filter breakdown</a>
-<a href="{sheet}">Daily totals CSV</a></nav></header>
-<div class="stats">{stats}</div>{note}
+<a href="{sheet}">Daily totals CSV</a>{score_link(newest)}</nav></header>
+<div class="stats">{stats}</div>{note}{summary(newest)}
 <section><div class="head"><h2>Daily totals</h2>
 <p>Open a date for the full report. Each row combines the day’s runs in India. “Other entries” are additional applications seen on Naukri outside those runs.</p>{morning}</div>
-<div class="tablebox"><table><thead><tr><th>Date (IST)</th><th>Confirmed</th><th>Employers</th><th>Other entries</th><th>Result</th><th>CSV files</th></tr></thead>
+<div class="tablebox"><table><thead><tr><th>Date (IST)</th><th>Confirmed</th><th>Employers</th><th>Other entries</th><th>Result</th><th>Reports</th></tr></thead>
 <tbody>{history}</tbody></table></div></section>
-<section><div class="head"><p class="eyebrow">Latest run · {date.fromisoformat(key):%d %b %Y}</p><h2>Confirmed applications ({count})</h2>
+<section id="confirmed"><div class="head"><p class="eyebrow">Latest run · {date.fromisoformat(key):%d %b %Y}</p><h2>Confirmed applications ({count})</h2>
 <p>In Naukri’s Application History, select <strong>Applies on Naukri</strong>. Match the company, role and the job ID at the end of each listing link.
 A “today” label can include a prior date. Company-site links and unfinished forms are excluded.</p>{detail}
 <div class="downloads"><a href="{key}-applications.csv">Confirmed jobs CSV</a><a href="{key}-company-sites.csv">Company sites ({int(newest['sites'])})</a>
 <a href="{key}-screening-questions.csv">Unfinished questions</a></div></div>
-<div class="tablebox"><table><thead><tr><th>Employer</th><th>Role</th><th>Job ID</th><th>Evidence</th></tr></thead>
+<div class="tablebox"><table><thead><tr><th>Employer</th><th>Role</th>{headings}<th>Job ID</th><th>Evidence</th></tr></thead>
 <tbody>{jobs}</tbody></table></div></section>
 <p class="tip">This page updates after each live run. Refresh to see the latest saved date. Previews are excluded.</p>
 </main></body></html>"""
 
 
-def update_dashboard(report, dest: LocalStore):
+def update_dashboard(report, dest: LocalStore, *, exports=None):
     """Replace one date at a time. Keep the previous days even if a CSV is open in Excel."""
     if report.get("mode") != "daily":
         return
     snapshot = _snapshot(report)
+    if report.get("comparison"):
+        try:
+            snapshot["comparison"] = exports if exports is not None else publish_comparison(report, dest)
+        except Exception:
+            # Never suppress the standard dashboard or leak listing data on an optional export error.
+            snapshot["comparison"] = {"reason": "Could not publish the comparison files."}
     store_key = "index/days.json"
     raw, version = dest.get(store_key)
     index = json.loads(raw) if raw else {}

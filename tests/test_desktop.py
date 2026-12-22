@@ -60,6 +60,23 @@ class DesktopTests(unittest.TestCase):
         self.run.assert_not_called()
         self.prompts.finished.assert_not_called()
 
+    def test_comparison_enabled_only_after_a_live_run(self):
+        self.private.put("matcher/enabled", b"yes")
+        enriched = dict(self.report, comparison={"status": "ready"})
+        with patch.object(worker, "display_copy", return_value=enriched) as compare, \
+             patch.object(worker, "publish") as publish:
+            self.assertEqual(self.daily(13), 0)
+            observed = self.run.call_args.kwargs["observations"]
+            self.assertIsInstance(observed, dict)
+            self.assertIs(compare.call_args.args[3], observed)
+            publish.assert_called_once_with(enriched)
+            self.assertIs(self.prompts.finished.call_args.args[0], self.report)
+            self.run.return_value = dict(self.report, mode="preview")
+            self.assertEqual(worker.main(["preview"]), 0)
+            self.assertIsNone(self.run.call_args.kwargs["observations"])
+            self.assertEqual(compare.call_count, 1)
+            self.assertEqual(self.prompts.finished.call_count, 1)
+
     def test_unclaimed_day_starts_from_eight_through_late_evening(self):
         with patch.object(worker, "publish"):
             for hour, minute in [(8, 0), (12, 0), (12, 7), (19, 13), (23, 59)]:

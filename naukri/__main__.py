@@ -103,6 +103,14 @@ def publish(report, destination=ROOT / "Reports"):
     live = report["mode"] == "daily"
     base = report["day"] if live else "preview"
     checklist = publish_manual_review(report, dest)
+    exports = None
+    if live and report.get("comparison"):
+        from .score_report import publish_comparison
+        try:
+            exports = publish_comparison(report, dest)
+        except Exception:
+            exports = {"reason": "Could not publish the optional match comparison."}
+        report = dict(report, score_exports=exports)
     html = render(report, manual_review_name=checklist).encode("utf-8")
     csv = company_csv(report)
     dest.put(base + ".html", html)
@@ -129,7 +137,18 @@ def publish(report, destination=ROOT / "Reports"):
         from .daily_report import update_dashboard
         from .breakdown import publish_breakdown
         publish_breakdown(report, dest)
-        update_dashboard(report, dest)
+        update_dashboard(report, dest, exports=exports)
+
+
+def display_copy(report, store, cfg, observations=None, *, estimate=False):
+    """Only enrich the report after Chrome closes and the app's receipts have been saved."""
+    if report.get("mode") != "daily":
+        return report
+    try:
+        from .comparison import enrich
+        return enrich(report, store, cfg, observations, estimate=estimate)
+    except Exception:
+        return dict(report, comparison={"status": "unavailable", "reason": "Optional scoring unavailable."})
 
 
 def online():
@@ -146,9 +165,13 @@ def main(argv=None):
     parser.add_argument("command", choices=["login", "preview", "daily", "run-now", "status", "check", "ready", "report", "protect"])
     parser.add_argument("--visible", action="store_true", help="Compatibility option. Chrome is always visible.")
     parser.add_argument("--date", help="Current IST date required for run-now (YYYY-MM-DD).")
+    parser.add_argument("--estimate-scores", action="store_true",
+                        help="Report only. Estimate missing scores from a historic run's saved fields.")
     parser.add_argument("--resume-after-check", action="store_true",
                         help="Recheck an interrupted run-now attempt, then continue without repeating it.")
     args = parser.parse_args(argv)
+    if args.estimate_scores and args.command != "report":
+        parser.error("--estimate-scores is only available for offline report generation.")
     if args.resume_after_check and args.command != "run-now":
         parser.error("Only run-now supports --resume-after-check.")
     if args.date is not None and args.command != "run-now":
@@ -179,7 +202,7 @@ def main(argv=None):
             return 0
         report = json.loads(latest)
         if args.command == "report":
-            publish(report)
+            publish(display_copy(report, store, cfg, estimate=args.estimate_scores))
         return show(report)
     live = args.command in ("daily", "run-now")
     if live:
@@ -201,11 +224,15 @@ def main(argv=None):
         login(store, cfg)
         return True
 
-    report = run(store, cfg, browser, live=live, manual_day=args.date,
+    try:
+        observations = {} if live and (ROOT / "private/matcher/enabled").is_file() else None
+    except OSError:
+        observations = None
+    report = run(store, cfg, browser, live=live, manual_day=args.date, observations=observations,
                  resume_after_check=args.resume_after_check, renew_login=renew_login if live else None)
     if "mode" in report:
         try:
-            publish(report)
+            publish(display_copy(report, store, cfg, observations) if observations is not None else report)
         except Exception:
             if live and not report.get("login_declined"):
                 notifications.finished(report, ROOT / "Reports", published=False)

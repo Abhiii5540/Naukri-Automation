@@ -10,16 +10,18 @@ After a successful preview, you can run it once or schedule it for **8 AM IST**.
 2. **Job search.** It checks recommendations first, then searches by keyword if needed. Jobs posted in the last 72 hours get priority.
 3. **Matching.** It filters by role, skills, experience and salary. Preferred locations rank higher, and jobs with undisclosed pay can still qualify.
 4. **Applications.** It skips known duplicates, prioritizes different employers and uses your saved answers for supported recruiter questions. The default limits are five applications per day and one per employer. You can adjust both.
-5. **Daily report.** Open the dashboard from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
+5. **Daily report.** Open the report from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
+
+**Optional résumé comparison.** Compare each job's rule score with a local AI model's assessment of how closely the work matches your résumé. [Semantic and hybrid scores](#semantic-and-hybrid-matching) appear only in reports. Your filters still decide where the app applies.
 
 > [!IMPORTANT]
 > **Demo** uses fictional jobs. **Preview** checks real listings without uploading your résumé or applying. **Live mode** can submit applications and screening answers without asking you about each job.
 >
 > This independent project has no affiliation with Naukri. Check the platform's current terms and use automation only where permitted.
 
-[Try the offline demo](#try-the-offline-demo) · [Set up your account](#set-up-your-account) · [Customize matching](#customize-matching) · [Schedule a run](#schedule-a-run) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Contribute](CONTRIBUTING.md)
+[Try the demo](#try-the-offline-demo) · [Set up](#set-up-your-account) · [Customize matching](#customize-matching) · [Enable scoring](#enable-local-scoring) · [Schedule](#schedule-a-run) · [Reports](#read-the-results) · [Troubleshooting](#troubleshooting) · [Contribute](CONTRIBUTING.md)
 
-![Offline demo dashboard showing five confirmed applications at five employers, history verification and three daily reports](docs/report.png)
+![Fictional daily dashboard showing five confirmed applications and the match score comparison for 24 listings](docs/report.png)
 
 *In this fictional demo, 24 listings led to five confirmed applications at five employers. Three jobs required a visit to the employer’s website and one had an unanswered interview question.*
 
@@ -35,7 +37,8 @@ You only need [Python 3.11 or newer](https://www.python.org/downloads/windows/) 
    ```
 
 2. Open the extracted folder that contains `README.md`. Double-click **Demo.cmd**. The demo opens `demo-reports/daily.html` in your browser.
-3. Click **Filter breakdown** to see why 24 listings produced five confirmations. Open **Full run report** to inspect individual outcomes. Try the CSV links or open `demo-reports/manual-review.txt`.
+3. Click **Match scores** to compare the 24 fictional listings. Select **Confirmed** to see the five submissions, then **Skipped** to see why a job with high similarity can still miss a requirement.
+4. Use **Filter breakdown** to see which searches produced those listings. Open **Full run report** for individual outcomes or `demo-reports/manual-review.txt` for the follow-up checklist.
 
 If you prefer a terminal, run these commands from the project folder.
 
@@ -142,6 +145,63 @@ max_per_employer = 1
 
 The wizard uses your actual experience by default. You can broaden discovery deliberately. Setting `range_years = [3, 4]` accepts ranges containing either of those years in addition to your actual experience. Setting `allow_exact_years = [3, 4, 5]` adds those exact advertised numbers. Neither setting changes your screening answer. The matching rules are keyword-based and can miss context, including negation in custom mode.
 
+## Semantic and hybrid matching
+
+**Why did one Java Developer job get an application while another was skipped?** Open **Match scores** in the daily dashboard. The **Outcome** column explains the decision. The three scores help you compare jobs, including ones the filters skipped.
+
+![Offline comparison showing outcome filters, match scores and skills for four fictional roles](docs/scores.png)
+
+| Score | What it measures |
+| --- | --- |
+| **Rule / 109** | The existing matcher awards points for location, experience, pay, preferred skills and certain role combinations. Some checks can stop a listing before it earns a score. |
+| **Semantic / 100** | How closely the résumé and listing describe similar work, even when the wording differs. For example, “built REST APIs for payments” and “developed payment services” can be related. |
+| **Hybrid / 100** | A comparison ranking that gives 60% weight to semantic similarity and 40% to the rule score scaled to 100. Use it to compare listings. It cannot predict a callback. |
+
+### Two examples from the demo
+
+- **Acorn Harbor** scored **64** on rules and **78.0** on similarity. Its hybrid score is **70.3**. Java, Spring Boot, SQL and REST appear in both texts. Kafka appears under **Check résumé** because the résumé text doesn't mention it. That alone can't tell you whether the applicant has used Kafka.
+- **Nimbus Harbor** scored **82.0** on similarity. The role paid ₹8–10 LPA against a ₹12 LPA minimum, so the rules skipped it before assigning points. The dashes under Rule and Hybrid mean the scores are unavailable. A higher similarity score cannot override a filter.
+
+The demo uses fictional inputs and the same hybrid calculation as a live report.
+
+```text
+Hybrid = 0.60 × Semantic + 0.40 × (Rule ÷ 109 × 100)
+       = 0.60 × 78.0     + 0.40 × (64 ÷ 109 × 100)
+       = 70.3
+```
+
+<details>
+<summary>How the model and rule points work</summary>
+
+[MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) turns the approved PDF text and the available job text into lists of numbers called embeddings. The local [scorer](naukri/embedding_worker.py) breaks long text into overlapping 256-token windows and combines them into one vector per document. It calculates cosine similarity between the two vectors, sets negative values to zero and multiplies by 100.
+
+The [rules](naukri/matching.py) start at 40 points once the initial checks pass. They can add up to 10 for location, 10 for experience, 20 for salary, 20 for distinct preferred skills and 9 for specific Java and full-stack matches. The shared ceiling is 109. Custom titles and shorter skill lists can have lower attainable totals.
+
+Skill labels come from matching preferred terms and aliases in the two texts. They are separate from the embedding calculation. Compare rows with similar coverage, since a full description gives more context than a card snippet or title.
+
+</details>
+
+### Enable local scoring
+
+The comparison is **off by default**. After [account setup](#set-up-your-account), open PowerShell in the project folder. Use 64-bit Python 3.11–3.14 on an x64 Windows PC with AVX2 support and a readable PDF with selectable text. No GPU, AI subscription or API key is needed.
+
+1. Run the installer once while online.
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m naukri.matcher_files
+   ```
+
+2. Look for **MiniLM offline CPU check passed** and **Local match comparison enabled**. The installer creates a separate Python environment, installs [optional packages](requirements-matching.txt), downloads and verifies the model and tokenizer, and tests them with sample text. It does not start or schedule applications.
+3. After your next [live run](#schedule-a-run), open `Reports\daily.html` and choose **Match scores**. Use **Confirmed** to inspect submitted jobs, **Skipped** to review exclusions, or **Download scores CSV** to compare rows in a spreadsheet. The offline demo works without this installation. The sign-in preview stays read-only and does not generate scores.
+
+The app scores listings on your PC **after Chrome closes**. It uses the job text already seen during the run. Scoring does not open extra listings, change application order, submit answers or send your résumé to an AI service. The optional Python environment and model files live under `private\matcher-env\` and `private\matcher\`. The latter also holds the cached résumé vector, skill labels and dated score files. Keep both folders private.
+
+To turn off future scoring while keeping your downloads and reports, run the following command. Run the installer again to re-enable it.
+
+```powershell
+.\.venv\Scripts\python.exe -m naukri.matcher_files --disable
+```
+
 ## Schedule a run
 
 > [!WARNING]
@@ -192,15 +252,34 @@ The date must match today in India. A live run claims that date, even if interru
 
 All real reports stay under `Reports\`. Use dated copies to compare days. Cross-check confirmed jobs in [Naukri Application History](https://www.naukri.com/myapply/historypage).
 
+![Confirmed applications in the fictional daily report with rule, semantic and hybrid scores beside each job ID and confirmation source](docs/confirmed.png)
+
+*The dashboard keeps confirmation evidence beside each job. To see the reason for a skip or the skills behind a comparison, open **Match scores**.*
+
 | File | What to check |
 | --- | --- |
-| `daily.html` | Daily totals and named employers |
+| `daily.html` | Daily totals, named employers and optional scores for each confirmed application |
+| `YYYY-MM-DD-matches.html` | Optional comparison of all recorded listings with outcome filters, skill labels and text coverage |
+| `YYYY-MM-DD-matches.csv` | The same scores, outcomes, skills and job links for a spreadsheet |
 | `latest.html` | Latest live result, résumé status and interruptions |
 | `applications.csv` | Confirmed applications and evidence |
 | `manual-review.txt` | Uncertain outcomes, unfinished questions, other flagged jobs and employer-site openings |
 | `company-sites.csv` | Companies with external application steps |
 | `screening-questions.csv` | Outstanding recruiter prompts |
 | `YYYY-MM-DD-filters.html` and `YYYY-MM-DD-filters.csv` | First recorded outcome for each listing and counts by source |
+
+<details>
+<summary>Estimate scores for an older run</summary>
+
+After [installing the model](#enable-local-scoring), you can estimate scores if your latest saved run was a live run with the same approved PDF. Save any spreadsheets you edited under a different name first. This offline command rebuilds the latest report and its exports without applying.
+
+```powershell
+.\.venv\Scripts\python.exe -m naukri report --estimate-scores
+```
+
+Existing scores are reused. When only the original listing fields are available, similarity uses the title alone and the rules are recalculated where possible. These rows are labeled **Historical estimate**. A saved sign-in preview cannot be used for this step.
+
+</details>
 
 ## Troubleshooting
 
@@ -214,6 +293,9 @@ All real reports stay under `Reports\`. Use dated copies to compare days. Cross-
 | No applications today | Check Task Scheduler, the report date and `private\scheduler.log`. Confirm the PC was signed in and online after 8 AM. Check for a previous run that already claimed today. |
 | Script execution blocked by Windows | Review local script policy with your administrator. Preview and the one-off command remain separate from the scheduler. |
 | Report locked by Excel | Close the spreadsheet and check the dated file or the copy ending in `-new`. |
+| No **Match scores** link | Check that you [enabled scoring](#enable-local-scoring) before a live run with listings. Try **Demo.cmd** to see the report without applying. |
+| Local scoring failed | Verify the PDF has at least 80 characters of extractable text. Scanned or locked PDFs can fail. Rerun the installer to check the model files. |
+| Scoring timed out | The model stops after 210 seconds. The app saves application decisions before scoring, so check the ordinary report before taking any further action. |
 
 ### Updates and privacy
 

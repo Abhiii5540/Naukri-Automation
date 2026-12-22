@@ -18,13 +18,15 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-For report changes, inspect the fictional dashboard and regenerate the README screenshots.
+For report changes, inspect the fictional dashboard and regenerate the README screenshots. The demo uses fixed example scores and the real hybrid formula. It requires no model download. Use only the demo generator for screenshots.
 
 ```powershell
 .\.venv\Scripts\python.exe -m naukri.demo
 Start-Process .\demo-reports\daily.html
 .\.venv\Scripts\python.exe -m docs.screenshots
 ```
+
+Review `docs/report.png`, `docs/confirmed.png`, `docs/scores.png` and `docs/filters.png` before committing. When changing scoring, keep the tests that compare application order and saved decisions with scoring enabled and disabled. Never commit model files, résumé vectors or a real score export.
 
 ## Submit a pull request
 
