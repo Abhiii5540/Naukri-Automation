@@ -11,6 +11,16 @@ experience_years = 3.5
 allow_wider_experience = true
 range_years = [3, 4]
 broad_role_matching = true
+# Built-in matching only. Custom titles below replace these role rules.
+# Require Java or a Java framework, including accepted language alternatives.
+require_java = true
+# Optional non-Java exceptions for people with banking experience.
+allow_flexcube = false
+allow_banking_consultants = false
+# Apply to recent matches from every source first. Only fill spare slots
+# with older posts up to the maximum. Set both to the same duration to skip fallback.
+preferred_age_hours = 72
+max_age_days = 7
 # Short numeric ranges like 8-20 are LPA in the listing's salary field only.
 bare_salary_ranges_lpa = true
 # Extra exact advertised requirements. Screening answers always use your actual years.
@@ -21,7 +31,9 @@ target_max_years = 5
 minimum_lpa = 18
 preferred_lpa = 19
 preferred_max_lpa = 21
-preferred_locations = ["Remote", "Bengaluru", "Pune"]
+# Indian cities and/or Remote in priority order. False keeps other Indian cities eligible.
+preferred_locations = ["Bengaluru", "Remote", "Pune"]
+restrict_locations = true
 # Ranking only. These entries do not generate screening answers.
 preferred_skills = ["Java", "Spring Boot", "Microservices", "Kafka", "REST", "SQL", "React", "Node.js"]
 # Empty custom_titles selects the built-in Java/backend matcher.
@@ -30,7 +42,7 @@ custom_skills = []
 exclude_titles = ["Intern", "Trainee", "Trainer"]
 
 [run]
-# Nationwide. Search terms discover jobs. matching.py decides on each job.
+# Searches discover jobs. The filters above apply to every source.
 recommended = true
 queries = [
     "Java Developer", "Java Backend Developer", "Spring Boot Developer",

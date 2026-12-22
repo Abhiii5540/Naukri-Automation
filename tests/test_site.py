@@ -161,6 +161,26 @@ class SiteTests(unittest.TestCase):
         self.pages[path] = header + "<p>No applications yet</p>"
         self.assertEqual(self.site.sent_today(), set())
 
+    def test_inline_skills_and_changed_walkin_schedule(self):
+        job = self.load_job()
+        self.site.listing.evaluate("""() => document.body.insertAdjacentHTML("beforeend",
+            '<div class="styles_key-skills__xx"><a>Java Script</a><a>Type Script</a></div>' +
+            '<div class="styles_walkin-details__xx">12 May 2028</div>')""")
+        changed = self.site._read(self.site._card)
+        self.assertEqual(changed.skills, "Java Script, Type Script")
+        self.assertEqual(changed.event, "12 May 2028")
+        self.assertNotEqual(job, replace(job, event=changed.event))
+        self.assertEqual(self.site.apply(job).status, "review")
+        self.assertEqual(self.site.listing.evaluate("window.calls"), 0)
+
+    def test_age_is_read_again_before_the_click(self):
+        job = self.load_job()
+        self.site.posting_allowed = lambda current: current.posted != "8 days ago"
+        self.site.listing.locator("h1").evaluate(
+            "h => h.insertAdjacentHTML('afterend', '<span class=posted>8 days ago</span>')")
+        self.assertIn("Posting age", self.site.apply(job).reason)
+        self.assertEqual(self.site.listing.evaluate("window.calls"), 0)
+
     def test_history_keeps_paging_past_50_labels_and_mixed_activity(self):
         self.site.check_profile("Demo Candidate")
         self.pages["/myapply/historypage"] = """

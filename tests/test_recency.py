@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from naukri.recency import freshness
+from naukri.recency import age_band, freshness, posting_age, posting_band
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -9,6 +9,41 @@ NOW = datetime(2026, 12, 22, 8, tzinfo=IST)
 
 
 class RecencyTests(unittest.TestCase):
+    def test_custom_windows_include_boundaries_and_preserve_legacy_configs(self):
+        filters = dict(preferred_age_hours=12, max_age_days=2)
+        self.assertEqual(age_band("12h", NOW, filters), "fresh")
+        self.assertEqual(age_band("721m", NOW, filters), "fallback")
+        self.assertEqual(age_band("2 days ago", NOW, filters), "fallback")
+        self.assertEqual(age_band("49h", NOW, filters), "expired")
+        self.assertEqual(age_band("a week ago", NOW, filters), "expired")
+        self.assertEqual(age_band("12 hours ago", NOW, {"max_age_days": 1}), "fresh")
+        self.assertEqual(age_band("25 hours ago", NOW, {"max_age_days": 1}), "expired")
+        self.assertEqual(age_band("4d", NOW, {"max_age_days": 10}), "fallback")
+        for legacy in ({}, {"preferred_age_hours": 12}):
+            self.assertEqual(age_band("30 days ago", NOW, legacy), "fresh")
+            self.assertEqual(posting_band("", "", NOW, legacy), "fresh")
+        self.assertEqual(freshness("13h", NOW, 12), 0)
+        self.assertGreater(freshness("4d", NOW, 120), 0)
+        self.assertEqual(posting_age("Published on 2026-12-22 07:00 IST", NOW), 3600)
+        self.assertIsNone(posting_age("yesterday or earlier", NOW))
+
+    def test_two_posting_windows(self):
+        filters = dict(preferred_age_hours=72, max_age_days=7)
+        for tier, labels in {
+            "fresh": ("72 hours ago", "3 days ago", "Posted: 2h ago", "2026-12-19T02:30:00Z"),
+            "fallback": ("2026-12-19T02:29:59Z", "73h ago", "7 Days Ago", "168 hours ago"),
+            "expired": ("169 hours ago", "2026-12-15T02:29:59Z", "8 days ago", "30+ days ago",
+                        "2 weeks ago", "3+ weeks ago", "1 month ago"),
+            "unknown": ("", "7+ days ago", "1 week ago", "2026-12-26", "new", "recruiter active 1h ago"),
+        }.items():
+            for label in labels:
+                self.assertEqual(age_band(label, NOW, filters), tier, label)
+        self.assertEqual(posting_band("1 week ago", "7 days ago", NOW, filters), "fallback")
+        self.assertEqual(posting_band("8 days ago", "2 days ago", NOW, filters), "expired")
+        self.assertEqual(posting_band("1h ago", "169h ago", NOW, filters), "expired")
+        self.assertEqual(posting_band("4 days ago", "1 day ago", NOW, filters), "fallback")
+        self.assertEqual(posting_band("", "2h ago", NOW, filters), "fresh")
+
     def test_newest_first_through_72_hours(self):
         labels = ["Just now", "30 secs ago", "Posted: 2 min ago", "an hour ago",
                   "Posted 5h ago", "Today", "23 hrs ago", "1d ago", "Yesterday",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import time
@@ -14,9 +15,12 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from .companies import CompanyTurns, employer_key, words
-from .matching import evaluate, evaluate_external, experience_excluded
+from .events import event_decision
+from .locations import location_rank, valid_location
+from .matching import evaluate, evaluate_external, experience_excluded, role_evidence
+from .java_policy import java_priority
 from .models import Blocked, Job, LoginRequired, SiteError
-from .recency import freshness
+from .recency import age_band, posting_age, posting_band
 from .storage import Conflict
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -47,6 +51,24 @@ def load_config(path=ROOT / "config.toml"):
 
 def validate_config(cfg):
     a, f, r = cfg["account"], cfg["filters"], cfg["run"]
+    for name in ("require_java", "allow_flexcube", "allow_banking_consultants", "restrict_locations"):
+        if name in f and type(f[name]) is not bool:
+            raise ValueError(f"[filters] {name} must be true or false.")
+    for name in ("preferred_age_hours", "max_age_days"):
+        if name in f and (type(f[name]) is not int or f[name] < 1):
+            raise ValueError(f"[filters] {name} must be a positive whole number.")
+    if ("max_age_days" in f and "preferred_age_hours" in f
+            and f["preferred_age_hours"] > f["max_age_days"] * 24):
+        raise ValueError("preferred_age_hours cannot exceed max_age_days times 24.")
+    cities = f.get("preferred_locations", [])
+    if not isinstance(cities, list) or any(not isinstance(city, str) or not city.strip() for city in cities):
+        raise ValueError("preferred_locations must be a list of Indian city names or Remote.")
+    if f.get("restrict_locations") and (not cities or not all(valid_location(city) for city in cities)):
+        raise ValueError("For restricted locations, enter at least one Indian city or Remote, one per list entry.")
+    for name in ("queries", "additional_queries", "priority_queries", "salary_queries"):
+        terms = r.get(name, [])
+        if not isinstance(terms, list) or not all(isinstance(q, str) and q.strip() for q in terms):
+            raise ValueError(f"[run] {name} must be a list of search phrases.")
     if not (a["name"].strip() and re.fullmatch(r"[\w][\w .()-]{0,129}\.pdf", a["resume"], re.I)
             and not re.fullmatch(r"(?:con|prn|nul|aux|com[0-9]|lpt[0-9])\..*", a["resume"], re.I)
             and re.fullmatch(r"[a-fA-F0-9]{64}", a["sha256"])):
@@ -54,13 +76,13 @@ def validate_config(cfg):
     if not (0 < f["minimum_lpa"] <= f["preferred_lpa"] <= f["preferred_max_lpa"]
             and 0 <= f["target_min_years"] <= f["experience_years"] <= 30
             and f["experience_years"] <= f["target_max_years"]
-            and r["queries"] and all(isinstance(q, str) and q.strip() for q in r["queries"])
-            and r.get("max_per_employer", 2) in (1, 2, 3)
+            and r.get("queries") and type(r.get("recommended", False)) is bool
+            and type(r.get("max_per_employer", 2)) is int and r.get("max_per_employer", 2) in (1, 2, 3)
             and isinstance(f.get("allow_wider_experience", False), bool)
             and isinstance(f.get("range_years", []), list)
             and all(type(v) is int and 0 <= v <= 30 for v in f.get("range_years", []))
             and all(isinstance(f.get(k, []), list) and all(isinstance(v, str) and v.strip()
-                    for v in f.get(k, [])) for k in ("custom_titles", "custom_skills", "exclude_titles"))
+                    for v in f.get(k, [])) for k in ("custom_titles", "custom_skills", "exclude_titles", "preferred_skills"))
             and (not f.get("custom_skills") or f.get("custom_titles"))
             and isinstance(f.get("broad_role_matching", False), bool)
             and isinstance(f.get("bare_salary_ranges_lpa", False), bool)
@@ -68,7 +90,6 @@ def validate_config(cfg):
             and all(type(v) is int and 0 <= v <= 60 for v in f.get("allow_exact_years", []))
             and type(submission_target(r)) is int and 1 <= submission_target(r) <= 50
             and 1 <= r["max_minutes"] <= 240
-            and all(isinstance(q, str) and q.strip() for q in r.get("additional_queries", []))
             and 0 <= r.get("experience_pages_per_query", 0) <= 5
             and 1 <= r.get("priority_pages", 1) <= 5
             and 0 <= r.get("expansion_last_page", 0) <= 20
@@ -374,6 +395,10 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
         saved, _ = store.get("screening.toml")
         if saved:
             answers.update(tomllib.loads(saved.decode("utf-8-sig")))
+        if cfg["filters"].get("restrict_locations"):
+            # Filter only answers the applicant has separately authorized.
+            answers.update(restrict_locations=True, preferred_move_only=True,
+                           allowed_work_locations=list(cfg["filters"]["preferred_locations"]))
         answers["total_years"] = cfg["filters"]["experience_years"]
         ledger_raw, version = store.get("history.json")
         saved_ledger = json.loads(ledger_raw) if ledger_raw else {}
@@ -484,7 +509,8 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     if row["status"] == "deferred" and not row.get("attempted"):
                         ident = job_key(Job(url=row["url"]))
                         held[ident] = row
-                        queue[ident] = Job(posted=row.get("posted", ""), **{
+                        # A relative label from a previous session is no longer current.
+                        queue[ident] = Job(**{
                             k:row[k] for k in ("url", "title", "company", "location", "experience", "salary")})
                         source_for[row["url"]] = row.get("source", "Morning shortlist")
                         processed.discard(ident)
@@ -501,7 +527,9 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                             break
                         ident = job_key(card)
                         returned.add(ident)
-                        if ident in queue or (catch_up and ident in processed):
+                        if ident in queue or ident in processed:
+                            if ident in held and not queue[ident].posted and card.posted:
+                                queue[ident] = card
                             continue
                         source = label
                         if label == "Recommended":
@@ -533,8 +561,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 more_pages = [(label, phrase, 1, settings) for label, phrase, _, settings in plan
                               if "whole_years" in settings]
             def keyword_cards():
-                # Only start a search if recommendations left capacity. Rank the first
-                # batch across the keyword queries, without moving it ahead of the feeds.
+                # Collect and rank the initial keyword queries together.
                 batch = {}
                 for label, phrase, pages, settings in plan:
                     if expired():
@@ -550,8 +577,6 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
             if "official_notice_days" in answers:
                 filters["official_notice_days"] = answers["official_notice_days"]
             rounds = CompanyTurns(1 if catch_up else opts.get("max_per_employer", 2), report["items"])
-            alternatives = []
-            unnamed = []
             recognised = set(attempted)
             if catch_up:
                 for row in report["items"]:
@@ -573,30 +598,61 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     return slots_used(day, ledger, sent_today) >= target
                 return sum(map(len, rounds.titles.values())) >= target
 
-            def first_choices(batch, *, recommended=False):
-                as_of = clock()
-                tab_order = {}
-                def priority(pair):
-                    card = pair[1]
-                    tab = tab_order.setdefault(source_for[card.url], len(tab_order)) if recommended else 0
-                    d = evaluate(card, filters)
-                    if observations is not None:
-                        # Read-only copies for the report. Never feed model results into sorting.
-                        observations[card.url] = (card, "card", d.score)
-                    return (freshness(card.posted, as_of), -tab,
-                            {"apply": 2, "review": 1, "skip": 0}[d.action], d.score)
+            # One queue across sources. Only fresh, top-location, primary matches
+            # from named employers can run before the other searches have drained.
+            # All second/third roles in the fresh tier precede the older tier.
+            pending = []
+            tabs = {}
+            sequence = 0
 
-                # A confidential posting cannot prove we have reached a new
-                # company. Try named employers across all sources before it.
-                for ident, card in sorted(batch.items(), key=priority, reverse=True):
-                    if employer_key(card.company) == "(undisclosed)":
-                        unnamed.append((ident, card, None))
-                    else:
-                        yield ident, card, None
+            def priority(job, band, turn, score, action, as_of):
+                city = location_rank(job.location, filters["preferred_locations"]) if filters.get("restrict_locations") else 0
+                strength = (java_priority(*role_evidence(job, filters), filters)
+                            if filters.get("require_java") and not filters.get("custom_titles") else 2)
+                age = posting_age(job.posted, as_of)
+                # Preserve the previous ordering for users without a hard cutoff.
+                if "max_age_days" not in filters and age is not None and age > 3600 * filters.get("preferred_age_hours", 72):
+                    age = None
+                name = employer_key(job.company)
+                source = source_for.get(job.url, "")
+                tab = tabs.setdefault(source, len(tabs)) if source.startswith("Recommended") else 100
+                return (band == "fallback", turn, name in familiar or name == "(undisclosed)",
+                        city if city is not None else 100, -strength, age if age is not None else float("inf"),
+                        tab, {"apply": 0, "review": 1, "skip": 2}[action], -score)
+
+            def enqueue(ident, card, *, checked=None, turn=1, band=None, decision=None):
+                nonlocal sequence
+                job = checked or card
+                as_of = clock()
+                band = band or age_band(job.posted, as_of, filters)
+                d = decision or evaluate(job, filters)
+                if observations is not None and checked is None:
+                    observations[card.url] = (card, "card", d.score)
+                sequence += 1
+                key = priority(job, band, turn, d.score, d.action, as_of)
+                heapq.heappush(pending, (key, sequence, ident, card, checked, turn, band))
+
+            def drain(batch=None):
+                nonlocal since_check
+                if batch is not None:
+                    for ident, card in batch.items():
+                        enqueue(ident, card)
+                fallback_started = False
+                while pending:
+                    key = pending[0][0]
+                    if batch is not None and key[:5] != (False, 1, False, 0, -2):
+                        return
+                    if key[0] and not fallback_started and live and since_check:
+                        # Reconcile direct applications and employer-site redirects
+                        # before deciding how much of the older tier is needed.
+                        refresh_history()
+                        include_manual_employers()
+                        since_check = 0
+                        save()
+                    fallback_started |= key[0]
+                    yield heapq.heappop(pending)
 
             def expanded_searches():
-                # Do not fetch pages beyond the initial set unless there are still
-                # slots to fill. Rotate through the terms in two-page batches.
                 remaining = more_pages
                 last = opts.get("expansion_last_page", 0)
                 while remaining:
@@ -604,77 +660,40 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     for label, phrase, first, settings in remaining:
                         if expired() or full():
                             return
-                        if (alternatives or unnamed) and deadline - time.monotonic() <= min(240, duration / 5):
-                            return  # Leave time to recheck distinct roles already found.
+                        if pending and deadline - time.monotonic() <= min(900, duration / 5):
+                            return  # Reserve time for the fresh and fallback queues.
                         size = min(2, last - first + 1)
-                        # An entire page can duplicate the feeds or an earlier keyword.
-                        # Advance if the site returned results, even if none were new.
                         active_sources.discard(label)
                         added = collect(label, site.search(phrase, size, first_page=first, **settings))
                         include_manual_employers()
                         if label in active_sources and first + size <= last:
                             following.append((label, phrase, first + size, settings))
-                        yield from first_choices(added)
+                        yield from drain(added)
                     remaining = following
 
             def in_employer_order():
-                # Prefer a new employer even when a familiar employer has a
-                # stronger second match. Try every second before any third.
                 nonlocal since_check
-                held_cards = dict(queue) if catch_up else {}
                 if opts.get("recommended", False) and not expired() and not full():
-                    # Drain the feeds before opening any listing. History reuses this
-                    # browser tab, so an Apply must never interrupt a tab iterator.
+                    # History uses the feeds tab too. Finish collecting before applying.
                     feeds = collect("Recommended", site.recommended())
                     include_manual_employers()
-                    yield from first_choices(feeds, recommended=True)
+                    yield from drain(feeds)
                     if live and since_check:
                         refresh_history()
                         include_manual_employers()
                         since_check = 0
                         save()
-                if catch_up:
-                    # Allow individual, recently advertised roles at familiar employers
-                    # only after fresh employers. Every attempt has a different employer.
-                    fallback = []
-                    def fresh(items):
-                        for item in items:
-                            if employer_key(item[1].company) in familiar:
-                                fallback.append(item)
-                            else:
-                                yield item
-                    include_manual_employers()
-                    if not full() and not expired():
-                        yield from fresh(first_choices(held_cards))
-                    yield from fresh(expanded_searches())
-                    yield from fallback
-                    for _, card, _ in unnamed:
-                        record(card, "deferred", "Employer undisclosed. A distinct company could not be verified.")
-                    return
                 if not full() and not expired():
-                    batch = keyword_cards()
+                    batch = {ident: queue[ident] for ident in held} if catch_up else keyword_cards()
                     include_manual_employers()
-                    yield from first_choices(batch)
+                    yield from drain(batch)
                 yield from expanded_searches()
-                yield from unnamed
-                thirds = []
-                confirmed = {employer_key(row["company"]) for row in report["items"]
-                             if row["status"] == "confirmed"}
-                as_of = clock()
-                def rank(item):
-                    return (employer_key(item[3].company) in confirmed,
-                            -freshness(item[3].posted, as_of), -item[0])
-                for _, ident, card, checked in sorted(alternatives, key=rank):
-                    if rounds.plan(checked.company, checked.title, True) == "third":
-                        thirds.append((ident, card, checked))
-                        continue
-                    yield ident, card, checked
-                yield from thirds
+                yield from drain()
 
             verified_details = report.get("verified_details", 0) if catch_up else 0
             detail_failures = 0
             since_check = 0
-            for ident, card, checked in in_employer_order():
+            for key_order, _, ident, card, checked, turn, band in in_employer_order():
                 if expired():
                     report["errors"].append("Daily window or time budget reached. Search was partial.")
                     break
@@ -682,10 +701,19 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     break
                 if ident in processed:
                     continue
-                if checked is not None:
+                if band == "expired":
+                    record(card, "skip", "Posting age exceeds the configured maximum.")
+                    continue
+                if band == "fallback" and full():
+                    record(checked or card, "deferred", "Daily submission budget reached before older listings.")
+                    continue
+                if turn > 1:
                     choice = rounds.plan(checked.company, checked.title, True)
                     if choice not in {"second", "third"} or full():
                         record(checked, "deferred", "Daily employer or application limit reached.")
+                        continue
+                    if choice == "third" and turn == 2:
+                        enqueue(ident, card, checked=checked, turn=3, band=band)
                         continue
                 if ident in ledger:
                     record(card, "duplicate", "A prior attempt is already recorded.")
@@ -708,6 +736,9 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     record(card, "skip", "Experience range excludes the candidate.")
                     continue
                 card_decision = evaluate(card, filters)
+                if card.location and card_decision.reason.startswith("Location is outside"):
+                    record(card, "skip", card_decision.reason)
+                    continue
                 if card_decision.reason.startswith((
                         "Salary ceiling", "Advertised pay", "Experience range excludes", "Overseas location",
                         "Experience range extends beyond", "Experience range starts below",
@@ -743,6 +774,15 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 if job.status in ("already", "closed"):
                     record(job, job.status, "No new application is possible.")
                     continue
+                # Check dates before any reservation, application, or employer-site referral.
+                event = event_decision(job, start.date(), card)
+                if event:
+                    record(job, event.action, event.reason)
+                    continue
+                resolved = posting_band(card.posted, job.posted, clock(), filters)
+                if resolved == "expired":
+                    record(job, "skip", "Posting age exceeds the configured maximum.")
+                    continue
                 if experience_excluded(job.experience, filters):
                     record(job, "skip", "Experience range excludes the candidate.")
                     continue
@@ -750,6 +790,9 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     external = evaluate_external(job, filters)
                     if observations is not None:
                         observations[job.url] = (job, "description", external.score)
+                    if resolved == "unknown" and external.action == "review":
+                        record(job, "review", "Verify posting age before applying on the employer website.")
+                        continue
                     record(job, "external" if external.action == "review" else "skip", external.reason)
                     continue
                 result = evaluate(job, filters)
@@ -772,14 +815,22 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 if fingerprint in seen_postings:
                     record(job, "duplicate", "Identical employer, title, location and description.")
                     continue
-                choice = rounds.plan(job.company, job.title, checked is not None)
+                if resolved == "unknown":
+                    record(job, "review", "Posting age could not be verified within the configured age limit.")
+                    continue
+                choice = rounds.plan(job.company, job.title, turn > 1)
                 if choice in {"same_role", "limit"}:
                     reason = ("Same role at this employer already selected today." if choice == "same_role"
                               else "Daily employer limit reached.")
                     record(job, "deferred", reason)
                     continue
                 if choice == "wait":
-                    alternatives.append((result.score, ident, card, job))
+                    enqueue(ident, card, checked=job, turn=2, band=resolved, decision=result)
+                    continue
+                # A card may omit important details or show a younger posting.
+                # Reopen deferred jobs and check them again before reserving a slot.
+                if priority(job, resolved, turn, result.score, result.action, clock())[:5] > key_order[:5]:
+                    enqueue(ident, card, checked=job, turn=turn, band=resolved, decision=result)
                     continue
                 if full():
                     record(job, "deferred", "Daily submission budget reached.")
@@ -791,9 +842,14 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     continue
                 if report["resume"] != "verified" or expired():
                     raise Blocked("Stopped before Apply. Check résumé status and time window.")
+                # A relative age isn't part of Job equality. Check the fresh DOM
+                # immediately before the click, even on repeats or manual runs.
+                site.posting_allowed = lambda current, first=card.posted, tier=resolved: (
+                    posting_band(first, current.posted, clock(), filters) == tier)
                 # Commit a reservation before touching Apply. On a crash, never click the same job again.
                 row = record(job, "uncertain", "Attempt started. Check Applied Jobs before any retry.")
                 row.update(attempted=True, employer_pass=choice)
+                row["posting_band"] = resolved
                 attempted[ident] = row
                 recognised.add(ident)
                 rounds.reserve(job.company, job.title)
@@ -834,7 +890,8 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
             # On manual continuation the previous job may no longer appear in search.
             if len(report["items"]) == report["unique_results"]:
                 report["sources"] = dict(Counter(row["source"] for row in report["items"]))
-            if not live and not verified_details:
+            if not live and not verified_details and not (report["items"] and all(
+                    row["status"] == "skip" for row in report["items"])):
                 raise Blocked("Preview could not verify a full listing. Check the search results.")
             new_state = restricted_state(context.storage_state())
             if not new_state["cookies"] and not new_state["origins"]:

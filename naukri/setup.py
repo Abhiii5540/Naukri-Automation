@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 from .run import ROOT, validate_config
+from .locations import valid_location
 from .storage import LocalStore
 
 
@@ -38,6 +39,22 @@ def _number(label, low, high, default=None, *, whole=False):
 
 def _terms(raw):
     return list(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
+
+
+def _yes_no(label, default):
+    while True:
+        value = _answer(label, "yes" if default else "no").casefold()
+        if value in ("yes", "y", "no", "n"):
+            return value in ("yes", "y")
+        print("Please enter yes or no.")
+
+
+def _locations():
+    while True:
+        cities = _terms(_answer("Indian cities or Remote in order, comma-separated (Enter for all India)", ""))
+        if all(valid_location(city) for city in cities):
+            return cities, bool(cities) and _yes_no("Only apply in these locations?", True)
+        print("Enter one city name per item, e.g. Pune, Remote, Jaipur.")
 
 
 def _read_pdf(path):
@@ -85,12 +102,17 @@ def configure(root=ROOT, *, replace_pdf=False):
         print("Total experience is also sent as your answer to total-experience questions.")
         years = _number("Actual years of experience, e.g. 2.5", 0, 30)
         pay = _number("Minimum annual pay in LPA, e.g. 12", 0.01, 990)
-        cities = _terms(_answer("Preferred cities, comma-separated (ranking only)", "Remote"))
+        cities, restricted = _locations()
+        days = _number("Maximum posting age in days", 1, 365, 7, whole=True)
+        hours = _number("Prioritize posts this many hours old or newer", 1, 24 * days,
+                        min(72, 24 * days), whole=True)
         limit = _number("Daily application limit, including existing applications", 1, 50, 5, whole=True)
         cap = _number("Distinct roles per employer per day", 1, 3, 1, whole=True)
-        print("Press Enter for the built-in Java, backend, full-stack and consulting rules.")
+        print("Press Enter for built-in developer and technical consultant matching.")
         titles = _terms(_answer("Or enter custom job titles separated by commas", ""))
         filters = dict(experience_years=years, range_years=[], allow_exact_years=[],
+                       restrict_locations=restricted, max_age_days=days, preferred_age_hours=hours,
+                       require_java=False, allow_flexcube=False, allow_banking_consultants=False,
                        target_min_years=int(years), target_max_years=math.ceil(years)+2,
                        preferred_max_years=math.ceil(years)+1, preferred_locations=cities,
                        minimum_lpa=pay, preferred_lpa=round(pay+1, 2), preferred_max_lpa=round(pay+3, 2))
@@ -99,12 +121,28 @@ def configure(root=ROOT, *, replace_pdf=False):
             skills = _terms(_answer("Require any of these skills, comma-separated (Enter for none)", ""))
             filters.update(custom_titles=titles, custom_skills=skills, preferred_skills=skills)
             run.update(queries=titles, additional_queries=[], salary_queries=[], priority_queries=titles)
+        else:
+            filters["require_java"] = _yes_no("Require Java or a Java framework for development roles?", True)
+            if filters["require_java"]:
+                filters["allow_flexcube"] = _yes_no("Also include FLEXCUBE roles without Java?", False)
+                filters["allow_banking_consultants"] = _yes_no("Also include banking consultants without Java?", False)
+                additional = tomllib.loads(text)["run"]["additional_queries"]
+                if filters["allow_flexcube"]:
+                    additional.append("Oracle FLEXCUBE")
+                if filters["allow_banking_consultants"]:
+                    additional.append("Banking Consultant")
+                run["additional_queries"] = additional
         text = "# Personal settings. Never commit this file.\n" + text[text.index("[account]"):]
         text = _update(_update(text, "filters", filters), "run", run)
     text = _update(text, "account", account)
     cfg = tomllib.loads(text)
     validate_config(cfg)
     print(f"Approved file: {cfg['account']['resume']}")
+    f = cfg["filters"]
+    print("Locations:", ", ".join(f.get("preferred_locations", [])) or "India",
+          "(only)" if f.get("restrict_locations") else "(India-wide)")
+    if "max_age_days" in f:
+        print(f"Posting age: up to {f['max_age_days']} days, newest matches first.")
     print(f"Limit: {cfg['run']['max_submissions']} per day, {cfg['run']['max_per_employer']} per employer")
     print("A live run re-uploads your PDF first. Live runs require a successful preview.")
     if _answer("Save the local settings and PDF copy? Type YES", "no").casefold() != "yes":

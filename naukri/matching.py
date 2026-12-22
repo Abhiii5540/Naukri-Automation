@@ -8,6 +8,7 @@ External matches always require manual action. Scores rank results only.
 import re
 from decimal import Decimal
 
+from .locations import is_india_remote, location_rank
 from .models import Decision, Job
 
 
@@ -234,7 +235,7 @@ _RESIDENCE = re.compile(
 )
 
 
-def _location(text: str, preferred: list[str]) -> tuple[Decision | None, bool]:
+def _location(text: str, preferred: list[str], *, restricted: bool = False) -> tuple[Decision | None, bool]:
     if re.search(r"\b(?:outside|excluding|except|not in)\s+india\b", text):
         return Decision("skip", "Listing excludes India."), False
     domestic = bool(_INDIA.search(text))
@@ -242,8 +243,16 @@ def _location(text: str, preferred: list[str]) -> tuple[Decision | None, bool]:
         if domestic:
             return Decision("review", "Mixed India and overseas locations."), False
         return Decision("skip", "Overseas location."), False
-    if not domestic and text not in {"remote", "work from home", "wfh", "permanent remote"}:
+    rank = location_rank(text, preferred)
+    if restricted:
+        if rank is None:
+            return Decision("skip", "Location is outside the approved work locations."), False
+        # A user can explicitly select an Indian city missing from the built-in list.
+        return None, True
+    if not domestic and not is_india_remote(text):
         return Decision("review", "Could not verify an India location."), False
+    if rank is not None:
+        return None, True
     aliases = {"bangalore": "bengaluru", "gurgaon": "gurugram", "secunderabad": "hyderabad",
                "wfh": "remote", "work from home": "remote"}
     for old, new in aliases.items():
@@ -255,7 +264,9 @@ def _location(text: str, preferred: list[str]) -> tuple[Decision | None, bool]:
     return None, False
 
 
-_JAVA = r"\b(?:java(?:\s*\d+)?|j2ee|j2se)\b"
+# Older cards can join two labels into "Java ScriptType Script". Do not
+# interpret the first token as Java, even with no boundary after "Script".
+_JAVA = r"\b(?:java(?![ .-]*script)(?:\s*\d+)?|j2ee|j2se)\b"
 _SPRING = r"\bspring[\s-]*boot\b"
 _REACT = r"\breact(?:[. -]?js)?\b(?![\s-]+native)"
 _NODE = r"\bnode[. -]?js\b"
@@ -305,10 +316,7 @@ def _secondary(text: str, technology: str) -> bool:
 
 # The title and the requirements are different sources of evidence. In particular,
 # "JavaScript" is not Java and an employer's name is not a qualification.
-_JAVA_STACK = re.compile(
-    r"\b(?:java(?:\s*\d+)?(?![ -]script\b)|j2ee|j2se|hibernate|"
-    r"spring(?:[ -]*boot(?:[ -]*\d+)?|mvc)?)\b"
-)
+_JAVA_STACK = re.compile(rf"(?:{_JAVA}|\b(?:hibernate|spring(?:[ -]*boot(?:[ -]*\d+)?|mvc)?)\b)")
 _BACKEND_TERMS = re.compile(
     r"\b(?:micro[ -]?services?|kafka|apis?|rest(?:ful)?[ -]*apis?|restful|rest(?=[ -]+(?:services?|endpoints?)))\b"
 )
@@ -330,7 +338,7 @@ _SOFTWARE_TITLE = re.compile(
 )
 
 
-def _expanded_role(title: str, requirements: str) -> Decision | None:
+def _expanded_title_exclusion(title: str) -> Decision | None:
     if re.search(r"\b(?:automation test(?:er|ing)?|quality assurance|technical training|instructor|"
                  r"selenium automation|testng|sdet|automation qa)\b", title):
         return Decision("skip", "Job title is outside the target roles.")
@@ -340,6 +348,11 @@ def _expanded_role(title: str, requirements: str) -> Decision | None:
     consulting = _TECH_CONSULTANT.search(title)
     if consulting and _SPECIALIST.search(title):
         return Decision("review", "Consulting role names another specialist platform.")
+    return None
+
+
+def _expanded_role(title: str, requirements: str) -> Decision | None:
+    consulting = _TECH_CONSULTANT.search(title)
     if _JAVA_STACK.search(_NEGATED_STACK.sub(" ", title)):
         return None
     # Keep alternatives such as "Java or Python". Remove an entire negated list
@@ -372,7 +385,8 @@ def _expanded_role(title: str, requirements: str) -> Decision | None:
     return Decision("skip", "No matching role and technology combination.")
 
 
-def _role(title: str, skills: str, details: str, *, expanded_requirements: str | None = None) -> Decision | None:
+def _role(title: str, skills: str, details: str, *, expanded_requirements: str | None = None,
+          java_filters: dict | None = None) -> Decision | None:
     if not title:
         return Decision("review", "Missing job title.")
     if re.search(r"\b(?:intern|internship|trainee|fresher|trainer|qa|sdet|test(?:ing)?|"
@@ -380,6 +394,12 @@ def _role(title: str, skills: str, details: str, *, expanded_requirements: str |
                  r"security engineer|machine learning|business development|designer|faculty)\b", title):
         return Decision("skip", "Job title is outside the target roles.")
     if expanded_requirements is not None:
+        exclusion = _expanded_title_exclusion(title)
+        if exclusion:
+            return exclusion
+        if java_filters is not None:
+            from .java_policy import strict_java_role
+            return strict_java_role(title, expanded_requirements, java_filters)
         return _expanded_role(title, expanded_requirements)
     has_java = re.search(_JAVA, details)
     has_spring = re.search(_SPRING, details)
@@ -482,21 +502,35 @@ def _listed_salary(text: str, minimum: Decimal, filters: dict) -> tuple[Decision
 
 
 def _contains_any(text, terms):
-    return any(re.search(r"(?<!\w)" + re.escape(_clean(term)) + r"(?!\w)", text) for term in terms)
+    for term in terms:
+        name = _clean(term)
+        suffix = r"(?![ .-]*script)" if name == "java" else ""
+        if re.search(r"(?<!\w)" + re.escape(name) + suffix + r"(?!\w)", text):
+            return True
+    return False
 
 
-def _evaluate(job: Job, filters: dict, *, external: bool) -> Decision:
+def role_evidence(job: Job, filters: dict) -> tuple[str, str]:
+    """Use the same job title and requirements for eligibility and priority."""
     title = _clean((job.title or "").replace("_", " "))
     # Ignore an exact employer suffix such as "- Example Software - Hyderabad"
     # when classifying a Java Developer. Keep actual Software Developer titles.
     company = _clean(job.company)
     role_title = title
-    if ("software" in company.split() or filters.get("broad_role_matching")) and len(company.split()) > 1:
+    if (("software" in company.split() or filters.get("broad_role_matching") or filters.get("require_java"))
+            and len(company.split()) > 1):
         role_title = re.sub(r"(?:\s+at\s+|\s+for\s+|\s*[-|@]\s*)" + re.escape(company)
                             + r"(?=$|\s*[-|,()])", " ", title)
-    details = _clean(" ".join((title, job.skills or "", job.description or "")))
-    expanded = filters.get("broad_role_matching") is True
     requirements = _clean(" . ".join((job.skills or "", job.description or "")).replace("_", " "))
+    return role_title, requirements
+
+
+def _evaluate(job: Job, filters: dict, *, external: bool) -> Decision:
+    title = _clean((job.title or "").replace("_", " "))
+    details = _clean(" ".join((title, job.skills or "", job.description or "")))
+    role_title, requirements = role_evidence(job, filters)
+    strict = filters.get("require_java") is True and not filters.get("custom_titles")
+    expanded = strict or filters.get("broad_role_matching") is True
     if _contains_any(role_title, filters.get("exclude_titles", [])):
         role = Decision("skip", "Job title is outside the target roles.")
     elif filters.get("custom_titles"):
@@ -507,8 +541,10 @@ def _evaluate(job: Job, filters: dict, *, external: bool) -> Decision:
             role = Decision("skip", "No custom skill matched the listing.")
     else:
         role = _role(role_title, _clean(job.skills), details,
-                     expanded_requirements=requirements if expanded else None)
-    location, preferred = _location(_clean(job.location), filters.get("preferred_locations", []))
+                     expanded_requirements=requirements if expanded else None,
+                     java_filters=filters if strict else None)
+    location, preferred = _location(_clean(job.location), filters.get("preferred_locations", []),
+                                    restricted=filters.get("restrict_locations") is True)
     experience, experience_points = _experience(_clean(job.experience), details, filters)
     minimum = Decimal(str(filters["minimum_lpa"]))
     salary, floor = _listed_salary(_clean(job.salary), minimum, filters)

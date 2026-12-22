@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import re
 
+from .locations import location_label, location_rank, state_label, valid_location
+
 
 def _clean(text: str) -> str:
     text = re.sub("[‐‑‒–—−]", "-", text.casefold())
@@ -264,7 +266,7 @@ def _salary_answer(text: str, profile: dict):
     return None
 
 
-def _answer(question: str, profile: dict):
+def _question_text(question: str) -> str:
     text = _clean(question)
     text = re.sub(r"^(?:q(?:uestion)?\s*)?\d{1,2}[.):]\s+", "", text)
     text = re.sub(r"\s*\((?:enter |please enter )?(?:numeric values? only|numbers? only)\)$", "", text).rstrip(" ?.:" )
@@ -272,13 +274,70 @@ def _answer(question: str, profile: dict):
     text = re.sub(r"^(?:please|kindly) ", "", text)
     text = re.sub(r"^(?:enter|mention|select|provide|specify|share|tell us) ", "", text)
     text = re.sub(r"^(?:what is|what['’]s) ", "", text)
-    text = re.sub(r"^(?:your|the) ", "", text)
+    return re.sub(r"^(?:your|the) ", "", text)
+
+
+def _allowed(profile: dict, *, move: bool = False) -> dict[str, str]:
+    """Intersect the location filter with separately approved recruiter answers."""
+    locations = profile.get("allowed_work_locations")
+    if not isinstance(locations, list) or not all(valid_location(x) for x in locations):
+        return {}
+    key = "relocation_cities" if move else "work_cities"
+    if move and profile.get("relocate_india") is not True:
+        return {}
+    # A previously approved India-wide move may only be narrowed by this filter.
+    saved = profile.get(key, [x for x in locations if location_label(x) in _CITIES] if move else [])
+    if not isinstance(saved, list) or not all(valid_location(x) for x in saved):
+        return {}
+    approved = {location_label(x): x for x in saved}
+    names = (location_label(x) for x in locations)
+    return {name: approved[name] for name in names if name in approved
+            and not (move and name == "remote")}
+
+
+_MOVE_PROMPT = "which of these locations are you willing to relocate to"
+_CITY_PROMPT = "city you are currently residing or willing to relocate to"
+
+
+def restricted_choices(question: str, profile: dict, options: list[str]) -> list[int]:
+    """Limit a recognized city control to explicit work or relocation preferences."""
+    text = _question_text(question)
+    if text not in {_MOVE_PROMPT, _CITY_PROMPT, "preferred location"} or not 1 <= len(options) <= 60:
+        return []
+    cities = [location_label(x) for x in options]
+    work = _allowed(profile)
+    moves = _allowed(profile, move=True)
+    current = location_label(str(profile.get("current_city", "")))
+    allowed = profile.get("allowed_work_locations")
+    if not isinstance(allowed, list) or not all(valid_location(x) for x in allowed):
+        return []
+    filtered = {location_label(x) for x in allowed}
+    known = _CITIES | filtered | {"remote", "greater noida", "delhi ncr"}
+    if len(set(cities)) != len(cities) or any(not c or c not in known for c in cities):
+        return []
+    if text == _MOVE_PROMPT:
+        return [i for i, city in enumerate(cities) if city in moves]
+    if text == _CITY_PROMPT:
+        if current in cities and current in filtered and current != "remote":
+            return [cities.index(current)]
+        return [cities.index(c) for c in work if c in cities and c in moves][:1]
+    return [cities.index(c) for c in work if c in cities][:1]
+
+
+def _answer(question: str, profile: dict):
+    text = _question_text(question)
+    restricted = profile.get("restrict_locations") is True
     if text == "notice period or last working day" and profile.get("serving_notice") is False:
         text = "official notice period"
     if text == "preferred location":
         # For text inputs use only a saved preference that the vacancy offers.
         offered = str(profile.get("_job_location") or "").strip()
         choices = profile.get("work_cities")
+        if restricted:
+            choices = list(_allowed(profile).values())
+            if offered:
+                index = location_rank(offered, choices)
+                return (choices[index], "city") if index is not None else None
         if not isinstance(choices, list) or not choices or not all(
                 isinstance(city, str) and city.strip() for city in choices):
             return None
@@ -299,6 +358,9 @@ def _answer(question: str, profile: dict):
     for pattern, key in _PROMPT_FLAGS:
         if re.fullmatch(pattern, text):
             flag = profile.get(key)
+            if restricted and key == "andheri_office" and flag is True and (
+                    location_rank("Mumbai", profile.get("allowed_work_locations", [])) is None):
+                return None
             return ("Yes" if flag else "No", "choice") if type(flag) is bool else None
     # Using an assistant and integrating its API require separate evidence.
     if re.fullmatch(_LLM_PROMPT, text) and "llm_prompt_statement" in profile:
@@ -326,6 +388,7 @@ def _answer(question: str, profile: dict):
     city_name = profile.get("current_city")
     if (text == "are you currently located in bengaluru and comfortable with 4 days work from office + f2f interviews in bengaluru"
             and isinstance(city_name, str) and _same_city(city_name, "Bengaluru")
+            and (not restricted or location_rank("Bengaluru", profile.get("allowed_work_locations", [])) is not None)
             and profile.get("bengaluru_four_office_days_and_in_person_interviews") is True):
         return "Yes", "choice"
     if isinstance(city_name, str) and re.fullmatch(r"[A-Za-z ]{2,50}", city_name):
@@ -333,6 +396,8 @@ def _answer(question: str, profile: dict):
                 and _clean(city_name) not in ("mumbai", "bombay", "navi mumbai")):
             return "No", "choice"
         if text == "city you are currently residing or willing to relocate to":
+            if restricted and location_rank(city_name, profile.get("allowed_work_locations", [])) is None:
+                return None
             return city_name, "city"
         if re.fullmatch(r"current (?:city|location|city of residence)|where (?:are you currently "
                         r"(?:based|located|living|residing)|do you currently live)", text):
@@ -346,8 +411,12 @@ def _answer(question: str, profile: dict):
                 return ("Yes" if source == destination else "No"), "choice"
     if profile.get("relocate_india") is True:
         from .matching import _INDIA
+        def may_move(place, state=None):
+            if restricted:
+                return location_label(place) in _allowed(profile, move=True) and (not state or state_label(state))
+            return _INDIA.fullmatch(place) and (not state or _INDIA.fullmatch(state))
         if text == "are you living or willing to relocation to gurgaon/gurugram":
-            return "Yes", "choice"
+            return ("Yes", "choice") if may_move("gurugram") else None
         # Willingness never establishes current residence or a relocation date.
         relocation = re.fullmatch(
             r"(?:(?:are you |would you be )?(?:(?:currently )?(?:living|based|located|residing) in or )?"
@@ -356,15 +425,17 @@ def _answer(question: str, profile: dict):
         paired = re.fullmatch(
             r"are you (?:currently )?(?:residing|based|living|located) in ([a-z ]+?)(?:, ([a-z ]+?))?"
             r" or (?:willing|ready|open) to (?:relocate|relocating) to ([a-z ]+?)(?:, ([a-z ]+?))?", text)
-        if (paired and paired[1] == paired[3] and paired[2] == paired[4] and _INDIA.fullmatch(paired[1])
-                and (not paired[2] or _INDIA.fullmatch(paired[2]))):
+        if (paired and paired[1] == paired[3] and paired[2] == paired[4]
+                and may_move(paired[1], paired[2])):
             return "Yes", "choice"
-        if relocation and _INDIA.fullmatch(relocation[1]):
+        if relocation and may_move(relocation[1]):
             return "Yes", "choice"
     # Only accept general work-location willingness for named and approved
     # cities. Relocation dates, specific shifts and onsite schedules are separate.
     city = re.fullmatch(r"(?:can you|are you (?:willing|open) to) work (?:at|in|from) (?:the )?([a-z ]{2,50}?)(?: location)?", text)
     if city:
+        if restricted:
+            return ("Yes", "choice") if location_label(city[1]) in _allowed(profile) else None
         if profile.get("relocate_india") is True and _INDIA.fullmatch(city[1]):
             return "Yes", "choice"
         places = profile.get("work_cities")
@@ -475,6 +546,15 @@ def resolve(question: str, profile: dict, options: list[str] | None = None, *,
         return None
     if max_length is not None and (type(max_length) is not int or max_length < 1):
         return None
+    if options is not None and profile.get("restrict_locations") is True:
+        if not isinstance(options, (list, tuple)) or any(not isinstance(s, str) for s in options):
+            return None
+        prompt = _question_text(question)
+        if prompt == _MOVE_PROMPT:
+            return None  # A multi-select prompt cannot be reduced to one answer.
+        if prompt in {"preferred location", _CITY_PROMPT}:
+            indices = restricted_choices(question, profile, options)
+            return options[indices[0]] if len(indices) == 1 else None
     from .experience import describe
     # A user-approved answer for the exact recruiter question takes priority over
     # general project examples. Never infer a vendor or level from tool use.

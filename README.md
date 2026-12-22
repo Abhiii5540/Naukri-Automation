@@ -7,8 +7,8 @@ After a successful preview, you can run it once or schedule it for **8 AM IST**.
 ## What happens during a live run
 
 1. **Résumé refresh.** The app checks your profile and application history. If you're below your daily limit, it re-uploads your approved PDF and verifies the upload.
-2. **Job search.** It checks recommendations first, then searches by keyword if needed. Jobs posted in the last 72 hours get priority.
-3. **Matching.** It filters by role, skills, experience and salary. Preferred locations rank higher, and jobs with undisclosed pay can still qualify.
+2. **Job search.** It checks recommendations and keyword searches. By default, jobs posted within 72 hours get the first pass across all sources. Older posts up to seven days old can fill remaining slots.
+3. **Matching.** Choose a Java-focused search or supply your own titles and skills. Set your preferred cities and decide whether to exclude other places. Experience and salary filters apply in both passes. Expired walk-ins are skipped.
 4. **Applications.** It skips known duplicates, prioritizes different employers and uses your saved answers for supported recruiter questions. The default limits are five applications per day and one per employer. You can adjust both.
 5. **Daily report.** Open the report from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
 
@@ -68,10 +68,15 @@ Double-click **Setup.cmd**. It creates `.venv`, installs [Playwright](requiremen
 | Attached PDF | `C:\CV\Resume.pdf` | Copies it locally and records its SHA-256 fingerprint |
 | Actual experience | `2.5` | Matches experience ranges and answers total-experience questions |
 | Minimum annual pay | `12` | Accepts a pay ceiling of ₹12 lakh per year or higher |
-| Preferred cities | `Pune, Bengaluru, Remote` | Ranks matching locations higher while keeping India-wide results |
+| Indian cities or Remote | `Pune, Bengaluru, Remote` | Lists acceptable options in priority order. Leave blank for all India |
+| Only these locations? | `yes` | Excludes other places. Choose `no` to keep them eligible |
+| Maximum posting age | `7` days | Skips older posts |
+| Priority window | `72` hours | Checks these first across recommendations and searches |
 | Daily limit | `5` | Reserves at most five slots, including applications already seen today |
 | Roles per employer | `1` | Prioritizes different companies |
-| Custom job titles | Press Enter | Uses the built-in Java and backend rules |
+| Custom job titles | Press Enter | Uses the built-in developer and consultant rules. Enter titles for [custom matching](#custom-roles) |
+| Require Java or a Java framework? | `yes` | Requires evidence in the title, skills or description |
+| FLEXCUBE and banking exceptions | `no` to each | Optionally allow either type of role without Java |
 
 Type **YES** to save. The wizard creates `config.toml` and `private/approved.pdf`. It leaves your original PDF in place. The app checks the local fingerprint before using the copy. It can verify the filename visible on Naukri, so make sure the contents match too.
 
@@ -110,9 +115,58 @@ The minimum salary filter and the expected salary response are separate. Listing
 
 ## Customize matching
 
-**Built-in mode** covers Java, Spring, Hibernate and J2EE development, full-stack roles including React and Node.js, and relevant technical consulting. Software and backend jobs can also qualify through terms such as Kafka, microservices or API. Training, testing and unrelated roles have exclusions. Review examples in [matching.py](naukri/matching.py).
+Edit **`config.toml`** in the project folder. Use [config.example.toml](config.example.toml) as a reference. Replace the keys in the existing `[filters]` and `[run]` sections. Keep the other settings, including `[account]`, and avoid duplicate headings or keys. Run **Sign-in.cmd** again to preview your changes before going live.
 
-**Custom mode** lets you choose another role family. For example, enter `Data Analyst, BI Analyst` in the wizard and `SQL, Power BI` at the skills prompt. This replaces the built-in role checks. A title must contain at least one title phrase. If skills are specified, at least one must appear in the title, skills or description. Excluded title terms take precedence. Matching is case-insensitive and uses literal words and phrases, so include variants when needed.
+### Java and banking example
+
+This example targets Java development and two kinds of banking work. Change the list of cities, their order, the posting windows and the daily limits to suit your search. The wizard leaves both banking exceptions off unless you opt in.
+
+```toml
+[filters]
+custom_titles = []
+custom_skills = []
+require_java = true
+allow_flexcube = true
+allow_banking_consultants = true
+preferred_locations = ["Bengaluru", "Remote", "Gurugram", "Noida", "Delhi", "Hyderabad"]
+restrict_locations = true
+preferred_age_hours = 72
+max_age_days = 7
+
+[run]
+recommended = true
+queries = ["Java Developer", "Java Full Stack Developer", "Oracle FLEXCUBE", "Banking Consultant"]
+additional_queries = ["Spring Boot Developer", "Java Backend Engineer"]
+priority_queries = ["Java Developer"]
+salary_queries = []
+max_submissions = 5
+max_per_employer = 1
+```
+
+| Example listing | Result with those settings, assuming other checks pass |
+| --- | --- |
+| Backend Engineer, Java or Python, Bengaluru, 1 day old | Eligible. Roles that explicitly require Java rank higher within the same city and pass |
+| Full Stack Developer, Spring Boot and React, remote, 2 days old | Eligible in the first pass |
+| Backend Developer, Go and REST APIs, Noida, 3 hours old | Skipped because there is no Java-stack evidence |
+| FLEXCUBE Consultant, PL/SQL, Hyderabad, 5 days old | Eligible in the second pass if a slot remains |
+| Java Developer, Jaipur only, 6 hours old | Skipped because Jaipur is outside the list |
+| Java Developer, Bengaluru, 8 days old | Skipped even if the daily target is unmet |
+| Freshly reposted Java walk-in with a past event date | Skipped because the event has ended |
+
+**Role rules.** With `require_java = true`, Java, Core Java, J2EE, J2SE, Spring, Spring Boot, Spring MVC or Hibernate can qualify development roles, including mixed stacks. JavaScript alone does not count as Java. Kafka, APIs, microservices, React and Node.js alone are also insufficient. The FLEXCUBE and banking consultant switches are independent. Unrelated roles such as training and testing stay excluded.
+
+For broader built-in matching, use `require_java = false` with `broad_role_matching = true`. This permits additional backend and full-stack matches, including some jobs that mention only APIs or React. Choose custom titles below for a different profession.
+
+### Location and posting windows
+
+- **Location.** Enter individual Indian cities or `"Remote"` in the order you want. With `restrict_locations = true`, at least one option must match. Bangalore and Bengaluru, Gurgaon and Gurugram, and New Delhi and Delhi are equivalent. A regional label such as Delhi/NCR needs its own entry. With `false`, other Indian locations remain eligible and preferences affect scoring. Search settings alone never authorize a relocation answer. Review [screening.example.toml](screening.example.toml) separately.
+- **Posting age.** The first pass covers every source, including deeper search pages. With a daily limit of five, four fresh applications leave room for one older match. The same company, salary, location and skill rules apply throughout. The app checks the listing again before Apply. It uses Naukri's displayed age, so “3 days ago” counts as 72 hours. If a label such as “1 week ago” leaves the cutoff uncertain, the app looks for a precise detail-page date and sends unresolved matches to manual review.
+- **Change the windows.** For a 24-hour first pass and a four-day maximum, use `preferred_age_hours = 24` and `max_age_days = 4`. For the last 48 hours only, use `48` and `2`. Both are positive whole numbers. The priority window cannot exceed the maximum age. Suspected walk-ins with unclear dates go to review.
+- **Daily limits.** Set `max_submissions` from 1 to 50 and `max_per_employer` from 1 to 3. Each age pass prioritizes different employers before a second or third distinct role at the same company. The app can finish below your target.
+
+### Custom roles
+
+Enter `Data Analyst, BI Analyst` in the wizard and `SQL, Power BI` at the skills prompt. A nonempty `custom_titles` list replaces the built-in Java and consulting rules. The same age, location, pay and experience checks still apply. A title must contain at least one title phrase. If skills are specified, at least one must appear in the title, skills or description. Excluded title terms take precedence. Matching is case-insensitive and uses literal words and phrases, so include variants when needed.
 
 To edit manually, replace the relevant keys in the existing sections of `config.toml`. Avoid duplicating section headings or keys.
 
@@ -120,6 +174,11 @@ To edit manually, replace the relevant keys in the existing sections of `config.
 [filters]
 custom_titles = ["Data Analyst", "BI Analyst"]
 custom_skills = ["SQL", "Power BI"]
+require_java = false
+preferred_locations = ["Jaipur", "Remote"]
+restrict_locations = true
+preferred_age_hours = 24
+max_age_days = 4
 exclude_titles = ["Intern", "Trainee", "Manager"]
 preferred_skills = ["SQL", "Power BI", "Excel"]
 
@@ -219,7 +278,7 @@ Look for **Naukri Morning** in Windows Task Scheduler. Status shows whether the 
 
 - At **8 AM IST**, Windows tries to start the worker. After a missed start it checks again at sign-in, unlock or wake and every 15 minutes until midnight. The PC must be on, online and signed in. The task cannot turn on your laptop. Each live run has up to four hours and ends by midnight.
 - Before applying, the worker checks your account and prior submissions, re-uploads the approved PDF once and waits for confirmation. A failed verification stops the run.
-- Recommendations come first, followed by keyword searches if room remains. Across recommendation tabs and within each search batch, postings up to 72 hours old get priority. Older and undated jobs remain eligible.
+- Recommendations and keyword searches share the same [location and posting windows](#location-and-posting-windows). A recent search match can take priority over an older recommendation.
 - Each job ID is recorded before Apply. The app checks for duplicate postings, prioritizes different employers and can consider up to three distinct roles per employer. An uncertain submission reserves a slot. The app's maximum is 50 slots per day. Your actual matches and the platform's own limits can be lower.
 - Windows asks whether to open the report at completion. If sign-in expires before upload, choose Yes within ten minutes to log in in Chrome and continue. After an upload or application has begun, a lost login stops that run. You can renew for next time.
 
@@ -298,6 +357,8 @@ Existing scores are reused. When only the original listing fields are available,
 | Scoring timed out | The model stops after 210 seconds. The app saves application decisions before scoring, so check the ordinary report before taking any further action. |
 
 ### Updates and privacy
+
+**Upgrading from a previous version?** Your local `config.toml` is preserved. Older configs without the new keys keep their previous Java policy, India-wide search and no hard age cutoff. To enable the new rules, add the settings from [Customize matching](#customize-matching) to the existing sections. Review `custom_titles` first, since a nonempty list overrides built-in role rules.
 
 Pause the schedule and wait for any active run to finish before updating. For a Git checkout, use `git pull --ff-only`, then `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`. Review the changes and run **Sign-in.cmd** again before resuming.
 

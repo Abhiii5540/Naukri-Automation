@@ -27,6 +27,8 @@ class DailyPolicyTests(unittest.TestCase):
 
     def test_title_and_job_description_paths(self):
         f = load_config(ROOT / "config.example.toml")["filters"]
+        # Broad built-in rules remain selectable for non-Java backend searches.
+        f["require_java"] = False
         base = Job(company="Example", location="Pune", experience="4-6 Yrs",
                    salary="Not Disclosed", status="direct")
         for title in ("Java Developer - Python", "Java Specialist", "Spring Professional",

@@ -15,6 +15,8 @@ class Job:
     status: str = ""
     # A relative age can tick over between reading a job and verifying it before Apply.
     posted: str = field(default="", compare=False)
+    # A changed walk-in schedule must invalidate a previously checked listing.
+    event: str = ""
 
 
 @dataclass(frozen=True)

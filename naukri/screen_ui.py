@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
 from playwright.sync_api import Error, Page
-from .screening import _CITIES, _city_label, resolve
+from .screening import _CITIES, _city_label, resolve, restricted_choices
 
 # Track attempts on the Python side, even if the site replaces the entire widget.
 _attempts: WeakKeyDictionary = WeakKeyDictionary()
@@ -218,6 +218,8 @@ def location_choices(question: str, profile: dict, options: list[str]) -> list[i
     prompt = " ".join(question.casefold().split()).rstrip(" ?.").strip()
     if prompt not in {_LOCATIONS, _CURRENT_OR_MOVE, "preferred location"} or not 1 <= len(options) <= 60:
         return []
+    if profile.get("restrict_locations") is True:
+        return restricted_choices(question, profile, options)
     cities = [_city_label(label) for label in options]
     if len(set(cities)) != len(cities) or any(city not in _CITIES for city in cities):
         return []

@@ -16,8 +16,8 @@ TIME = datetime(2026, 12, 17, 8, 0, tzinfo=IST)
 PDF = b"%PDF-1.7\nSynthetic test file"
 SESSION = {"cookies": [{"domain": ".naukri.com"}], "origins": []}
 JOB = Job("https://www.naukri.com/job-listings-java-developer-example-123456789123",
-          "Java Developer", "Example", "Pune", "3-5 Yrs", "18-24 Lacs PA",
-          "Develop Java software", "Spring Boot", "direct")
+          "Java Developer", "Example", "Bengaluru", "3-5 Yrs", "18-24 Lacs PA",
+          "Develop Java software", "Spring Boot", "direct", posted="72h ago")
 
 
 class RunnerTests(unittest.TestCase):
@@ -32,6 +32,9 @@ class RunnerTests(unittest.TestCase):
             salary_pages_per_query=1, experience_pages_per_query=0, expansion_last_page=20,
             max_submissions=50, max_per_employer=3,
         )
+        self.cfg["filters"].update(require_java=True, restrict_locations=True,
+                                   preferred_locations=["Bengaluru", "Remote", "Jaipur", "Hyderabad"],
+                                   preferred_age_hours=72, max_age_days=7)
         self.cfg["run"].pop("salary_queries", None)
         self.cfg["account"].update(resume="resume.pdf", sha256=hashlib.sha256(PDF).hexdigest())
         self.store.put("resume.pdf", PDF)
@@ -55,6 +58,30 @@ class RunnerTests(unittest.TestCase):
 
     def execute(self, day=TIME, live=True):
         return run(self.store, self.cfg, self.launch, live=live, clock=lambda: day)
+
+    def test_expired_walkin_never_reserves_or_applies(self):
+        expired = replace(JOB, title="Java Developer walk-in 15 Dec",
+                          description="Java microservices with Spring Boot.", posted="1 day ago")
+        self.site.search.return_value = [expired]
+        for live in (False, True):
+            report = self.execute(live=live)
+            self.assertEqual(report["counts"], {"skip": 1})
+            self.assertIn("Expired recruitment event", report["items"][0]["reason"])
+            self.assertNotIn("attempted", report["items"][0])
+            self.assertEqual(report["clicks"], 0)
+            self.assertEqual(report.get("submission_slots_used", 0), 0)
+        self.site.apply.assert_not_called()
+        self.assertNotIn(b"123456789123", self.store.get("history.json")[0])
+
+    def test_expired_details_and_future_walkin_in_same_batch(self):
+        future = replace(JOB, url=JOB.url[:-1]+"8", company="Other",
+                         title="Java Developer Walk-in 24 Dec")
+        self.site.search.return_value = [JOB, future]
+        self.site.details.side_effect = lambda job: (replace(job, event="Interview 15 Dec 2026")
+                                                      if job == JOB else job)
+        report = self.execute()
+        self.assertEqual(report["counts"], {"skip": 1, "confirmed": 1})
+        self.site.apply.assert_called_once_with(future)
 
     def test_comparison_cannot_influence_calls_order_or_saved_receipts(self):
         from naukri.matching import evaluate
@@ -102,7 +129,8 @@ class RunnerTests(unittest.TestCase):
         self.store.put("runs/2026-12-17.json", encode(first))
         self.site.sent_today.return_value = set(first["observed_today"])
         self.site.resume_after_confirmation.return_value = True
-        self.site.details.side_effect = lambda card: replace(card, status="direct", description="Java Developer", skills="Spring Boot")
+        self.site.details.side_effect = lambda card: replace(card, status="direct", posted="1 day ago",
+                                                              description="Java Developer", skills="Spring Boot")
 
     def catch_up(self):
         return run(self.store, self.cfg, self.launch, live=True, clock=lambda:TIME.replace(hour=23),
@@ -231,16 +259,16 @@ class RunnerTests(unittest.TestCase):
         best = replace(JOB, posted="4 days ago", salary="20-21 LPA")
         day = replace(JOB, company="Fresh", url=JOB.url[:-1]+"5", posted="19h ago")
         edge = replace(JOB, company="Boundary", url=JOB.url[:-1]+"6", posted="3 days ago")
-        other = replace(JOB, company="Unlisted", url=JOB.url[:-1]+"7")
+        other = replace(JOB, company="Unlisted", url=JOB.url[:-1]+"7", posted="")
         self.site.recommendation_tabs = {best.url[-12:]: "Handpicked for you", day.url[-12:]: "Applies",
                                          edge.url[-12:]: "Preferences", other.url[-12:]: "You might like"}
         self.site.recommended.return_value = [best, edge, day, other]
         self.site.search.return_value = [day]
         r = self.execute()
         self.assertEqual([c.args[0].company for c in self.site.apply.call_args_list],
-                         ["Fresh", "Boundary", "Example", "Unlisted"])
+                         ["Fresh", "Boundary", "Example"])
         self.assertEqual(r["items"][0]["posted"], "19h ago")
-        self.assertEqual(r["counts"], {"confirmed": 4})
+        self.assertEqual(r["counts"], {"confirmed": 3, "review": 1})
 
     def test_recency_prioritizes_keyword_batch_without_bypassing_filters(self):
         self.cfg["run"]["max_submissions"] = 1
@@ -249,6 +277,138 @@ class RunnerTests(unittest.TestCase):
         self.site.search.return_value = [JOB, low, fresh]
         self.execute()
         self.site.apply.assert_called_once_with(fresh)
+
+    def test_fresh_search_and_expansion_outrank_older_recommendations(self):
+        self.cfg["run"].update(queries=["Java"], additional_queries=[], salary_pages_per_query=0,
+                               max_submissions=2, experience_pages_per_query=2, expansion_last_page=4)
+        older = replace(JOB, company="Older", posted="4 days ago")
+        hyd = replace(JOB, company="Hyd", location="Hyderabad", url=JOB.url[:-1]+"5", posted="6h ago")
+        remote = replace(JOB, company="WFH", location="Remote", url=JOB.url[:-1]+"6", posted="3 days ago")
+        self.site.recommended.return_value = [older]
+        self.site.search.side_effect = lambda *a, first_page=1, **kw: [hyd] if first_page == 1 else [remote]
+        report = self.execute()
+        self.assertEqual(report["counts"], {"confirmed": 2, "deferred": 1})
+        self.assertEqual([a.args[0].company for a in self.site.apply.call_args_list], ["WFH", "Hyd"])
+        self.assertNotIn("Older", [a.args[0].company for a in self.site.details.call_args_list])
+
+    def test_priority_across_sources_and_custom_locations(self):
+        places = ["Bangalore", "Remote", "Jaipur", "Hyderabad", "Gurgaon", "New Delhi"]
+        self.cfg["filters"]["preferred_locations"] = ["Bengaluru", "Remote", "Jaipur", "Hyderabad", "Gurugram", "Delhi"]
+        cards = [replace(JOB, company="Company " + city, location=city,
+                         url=JOB.url[:-1]+str(index), posted=f"{6-index} hours ago")
+                 for index, city in enumerate(places)]
+        self.site.recommended.return_value = cards[1::2][::-1]
+        self.site.search.return_value = cards[::2][::-1]
+        result = self.execute()
+        self.assertEqual(result["counts"], {"confirmed": 6})
+        self.assertEqual([a.args[0].location for a in self.site.apply.call_args_list], places)
+        profile = self.site.screening_profile
+        self.assertTrue(profile["restrict_locations"])
+        self.assertEqual(profile["allowed_work_locations"], self.cfg["filters"]["preferred_locations"])
+        self.assertNotIn("relocation_cities", profile)
+        self.assertNotIn("work_cities", profile)
+
+    def test_preferred_java_waits_for_required_in_same_city(self):
+        optional = replace(JOB, title="Software Engineer", skills="", description="Java or Python",
+                           posted="1 hour ago")
+        primary = replace(optional, company="Primary", url=JOB.url[:-1]+"4",
+                          description="Java required. Python is optional.", posted="2 days ago")
+        self.site.recommended.return_value = [optional]
+        self.site.search.return_value = [primary]
+        self.execute()
+        self.assertEqual([a.args[0].company for a in self.site.apply.call_args_list], ["Primary", "Example"])
+
+    def test_detail_posting_promotes_to_fallback_and_rechecks_before_click(self):
+        first = replace(JOB, posted="1 hour ago")
+        fresh = replace(JOB, company="New", url=JOB.url[:-1]+"5", posted="72 hours ago", location="Jaipur")
+        self.site.recommended.return_value = [first]
+        self.site.search.return_value = [fresh]
+        self.site.details.side_effect = lambda card: replace(card, posted="6 days ago") if card == first else card
+        r = self.execute()
+        self.assertEqual([a.args[0].company for a in self.site.apply.call_args_list], ["New", "Example"])
+        self.assertEqual([x["posting_band"] for x in r["items"]], ["fresh", "fallback"])
+        self.assertEqual(self.site.details.call_count, 3)
+        self.assertFalse(self.site.posting_allowed(replace(first, posted="8 days ago")))
+        self.assertTrue(self.site.posting_allowed(replace(first, posted="7 days ago")))
+
+    def test_fresh_repeat_before_older_first_and_no_relaxation_for_fallback(self):
+        # Leave a slot open so the worker must actually inspect the non-matches.
+        self.cfg["run"]["max_submissions"] = 4
+        second = replace(JOB, title="Java Technical Consultant", url=JOB.url[:-1]+"1", posted="2 days ago")
+        old = replace(JOB, company="Backup", url=JOB.url[:-1]+"2", posted="7 days ago")
+        stale = replace(old, company="Stale", url=JOB.url[:-1]+"4", posted="3+ weeks ago")
+        cutoff = replace(old, company="Aged", url=JOB.url[:-1]+"5", posted="3 days ago")
+        nojava = replace(old, company="Go", url=JOB.url[:-1]+"6", title="Golang Backend Developer",
+                         description="REST API", skills="Kafka", posted="4 days ago")
+        invalid = replace(old, company="Outside", url=JOB.url[:-1]+"7", location="Pune", posted="4 days ago")
+        self.site.recommended.return_value = [old, stale, cutoff]
+        self.site.search.return_value = [invalid, nojava, second, JOB]
+        self.site.details.side_effect = lambda card: replace(card, posted="169h ago") if card == cutoff else card
+        r = self.execute()
+        self.assertEqual(r["counts"], {"confirmed": 3, "skip": 4})
+        self.assertEqual(r["submission_slots_used"], 3)
+        self.assertIn(nojava, [a.args[0] for a in self.site.details.call_args_list])
+        self.assertEqual([a.args[0].company for a in self.site.apply.call_args_list], ["Example","Example","Backup"])
+        self.assertEqual([x["employer_pass"] for x in r["items"] if x.get("attempted")], ["first","second","first"])
+        self.assertEqual(len(r["items"]), r["unique_results"])
+
+    def test_day_budget_49_fresh_one_old_and_no_duplicates(self):
+        fresh = [replace(JOB, company=f"Company {i}", url=JOB.url[:-4]+f"{i:04d}") for i in range(49)]
+        older = [replace(JOB, company=f"Backup {i}", posted=f"{i} days ago", url=JOB.url[:-4]+f"99{i:02d}")
+                 for i in [7, 6, 5, 4]]
+        self.site.recommended.return_value = older
+        self.site.search.return_value = [*fresh, *older]
+        r = self.execute()
+        self.assertEqual(r["counts"], {"confirmed": 50, "deferred": 3})
+        self.assertEqual(self.site.apply.call_count, 50)
+        self.assertEqual(self.site.apply.call_args.args[0].company, "Backup 4")
+        self.assertEqual(len({x["url"] for x in r["items"]}), 53)
+
+    def test_age_and_location_on_external_and_preview(self):
+        self.site.search.return_value = [
+            replace(JOB, status="external", posted="8 Days Ago"),
+            replace(JOB, status="external", posted="1 week ago", url=JOB.url[:-1]+"4"),
+            replace(JOB, status="external", posted="4 days ago", url=JOB.url[:-1]+"5"),
+            replace(JOB, status="external", posted="1 day ago", location="Mumbai", url=JOB.url[:-1]+"6")]
+        r = self.execute(live=False)
+        self.assertEqual(r["counts"], {"external": 1, "skip": 2, "review": 1})
+        self.site.apply.assert_not_called()
+
+    def test_non_java_profile_uses_its_own_age_budget_locations_and_roles(self):
+        self.cfg["filters"].update(custom_titles=["BI Analyst"], custom_skills=["SQL"],
+                                   preferred_locations=["Jaipur", "Remote"], preferred_age_hours=24,
+                                   max_age_days=4, require_java=True)
+        self.cfg["run"]["max_submissions"] = 2
+        job = replace(JOB, title="BI Analyst", description="Build reports in SQL",
+                      location="Jaipur", skills="SQL", posted="3 days ago")
+        recent = replace(job, company="Recent", url=JOB.url[:-1]+"5", location="Remote", posted="22h ago")
+        too_old = replace(job, company="Old", url=JOB.url[:-1]+"6", posted="5 days ago")
+        outside = replace(job, company="Away", url=JOB.url[:-1]+"7", location="Pune", posted="2h ago")
+        self.site.recommended.return_value = [job, too_old, outside]
+        self.site.search.return_value = [recent]
+        r = self.execute()
+        self.assertEqual(r["counts"], {"confirmed": 2, "skip": 2})
+        self.assertEqual([x.args[0].company for x in self.site.apply.call_args_list], ["Recent", "Example"])
+        self.assertEqual([x["posting_band"] for x in r["items"] if x.get("attempted")], ["fresh", "fallback"])
+        self.assertNotIn("seven", str(r["items"]).lower())
+
+    def test_legacy_configuration_does_not_silently_add_restrictions(self):
+        for key in ("max_age_days", "preferred_age_hours", "require_java", "restrict_locations"):
+            self.cfg["filters"].pop(key)
+        job = replace(JOB, title="Backend Engineer", location="Chennai", posted="",
+                      description="Create REST APIs", skills="Kafka")
+        self.site.recommended.return_value = [job]
+        self.site.search.return_value = [replace(job, url=JOB.url[:-1]+"8", company="Other", posted="28 days ago")]
+        r = self.execute()
+        self.assertEqual(r["counts"], {"confirmed": 2})
+        self.assertNotIn("restrict_locations", self.site.screening_profile)
+
+    def test_only_expired_results_do_not_trigger_preview_failure(self):
+        self.site.search.return_value = [replace(JOB, posted="3 weeks ago")]
+        r = self.execute(live=False)
+        self.assertEqual(r["state"], "complete")
+        self.assertEqual(r["counts"], {"skip": 1})
+        self.site.details.assert_not_called()
 
     def test_outside_window(self):
         for h in [0, 7]:
@@ -360,7 +520,7 @@ class RunnerTests(unittest.TestCase):
     def test_recommendation_uses_full_description_before_technology_rejection(self):
         card = replace(JOB, title="Backend Engineer", description="", skills="",
                        experience="4-6 Yrs", salary="8-20 LPA")
-        detail = replace(card, description="Design and develop Kafka integrations.")
+        detail = replace(card, description="Develop Kafka integrations in Java.")
         trainer = replace(card, title="Java Technical Trainer", company="Training",
                           url=JOB.url[:-1]+"7")
         self.site.recommended.return_value = [trainer, card]

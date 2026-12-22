@@ -33,6 +33,9 @@
 # current_lpa = 11.5
 #
 # Work locations and interviews
+# With restrict_locations enabled, location preferences and relocation answers
+# are limited to approved destinations in config.toml. Configure both files.
+# A search preference by itself never grants permission to relocate.
 # current_city = "Jaipur"
 # work_cities = ["Jaipur", "Pune"]  # In preference order.
 # relocate_india = true             # Authorizes general relocation anywhere in India.

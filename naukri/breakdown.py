@@ -12,6 +12,10 @@ from .report import _CSS, _cell, _html, _text, _time, _url
 def group(row):
     status, reason = row.get("status"), _text(row.get("reason"))
     if status == "skip":
+        if reason.startswith("Posting age"):
+            return "Posting age"
+        if reason.startswith("Expired recruitment event."):
+            return "Expired event"
         if "experience" in reason.lower():
             return "Experience"
         if reason.startswith(("Salary", "Advertised pay")):

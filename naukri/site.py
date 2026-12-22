@@ -144,6 +144,25 @@ def _one(page: Page, selectors: str) -> str:
     return ""
 
 
+def _listing_skills(page: Page) -> str:
+    """Preserve boundaries between inline chips, including multi-word skills."""
+    scope = page.locator("[class*='key-skill']:visible, .keySkills:visible").first
+    tags = scope.locator("a:visible, [class*='chip']:visible").all_inner_texts()
+    labels = dict.fromkeys(_clean(t) for t in tags if t.strip())
+    return ", ".join(labels) or _one(page, "[class*='key-skill'], .keySkills")
+
+
+def _event_schedule(page: Page) -> str:
+    # Only the listing's own event fields, never page-wide dates or other job cards.
+    blocks = page.locator(
+        "[class*='jd-header'] [class*='walkin' i]:visible, "
+        "[class*='jd-header'] [class*='walk-in' i]:visible, "
+        "[class*='walkin-detail' i]:visible, [class*='walk-in-detail' i]:visible, "
+        "[class*='time-and-venue' i]:visible, [class*='timeVenue' i]:visible"
+    ).all_inner_texts()
+    return _clean(" ".join(dict.fromkeys(blocks)))
+
+
 def _visible_texts(loc: Locator) -> set[str]:
     return {_clean(s) for s in loc.all_inner_texts() if s.strip()}
 
@@ -187,6 +206,7 @@ class Naukri:
         self.external_history = set()
         self.recommendation_tabs: dict[str, str] = {}
         self.expired = lambda: False
+        self.posting_allowed = lambda job: True
 
     def open_login(self) -> Page:
         """Show the ordinary login UI for a human. Never read or store credentials."""
@@ -609,7 +629,7 @@ class Naukri:
             location=_one(p, "[class*='jhc__loc'], .location, .locWdth") or card.location,
             experience=_one(p, "[class*='jhc__exp__'], [class*='jhc__exp']:not([class*='salary']), .experience, .expwdth") or card.experience,
             salary=_one(p, "[class*='jhc__sal'], .jd-header .salary, .jd-header .sal-wrap") or card.salary,
-            description=desc, skills=_one(p, "[class*='key-skill'], .keySkills") or card.skills,
+            description=desc, skills=_listing_skills(p) or card.skills, event=_event_schedule(p),
         )
 
     def details(self, card: Job) -> Job:
@@ -712,8 +732,11 @@ class Naukri:
 
         try:
             _guard(tab)
-            if self._read(self._card) != job or self.expired():
+            current = self._read(self._card)
+            if current != job or self.expired():
                 return result("review", "Listing, application status or active run window changed.")
+            if not self.posting_allowed(current):
+                return result("review", "Posting age changed or could not be verified before Apply.")
             this_id = job.url.rsplit("-", 1)[-1]
             profile = dict(self.screening_profile, _job_id=this_id, _job_location=job.location)
             self._direct().click()

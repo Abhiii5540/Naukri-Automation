@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from naukri.matching import evaluate
 from naukri.models import Blocked, Job
-from naukri.run import ROOT, load_config, pdf_data, require_preview, settings_id
+from naukri.run import ROOT, load_config, pdf_data, require_preview, settings_id, validate_config
 from naukri.setup import configure
 from naukri.storage import LocalStore
 
@@ -24,9 +24,12 @@ class OnboardingTests(unittest.TestCase):
         self.pdf.write_bytes(b"%PDF-1.7\nOffline example")
         self.store = LocalStore(self.root / "private")
 
-    def setup_app(self, role="", skills="", *, years="2.5", save="YES"):
-        replies = ['Example "Test" Candidate', f'"{self.pdf}"', years, "12", "Jaipur, Remote",
-                   "", "", role] + ([skills] if role else []) + [save]
+    def setup_app(self, role="", skills="", *, years="2.5", save="YES", cities="Jaipur, Remote",
+                  restrict="", days="", hours="", java=("", "", "")):
+        replies = ['Example "Test" Candidate', f'"{self.pdf}"', years, "12", cities]
+        if cities:
+            replies.append(restrict)
+        replies.extend([days, hours, "", "", role] + ([skills] if role else list(java)) + [save])
         with patch("builtins.input", side_effect=replies):
             self.assertEqual(configure(self.root), save == "YES")
         if save == "YES":
@@ -43,6 +46,12 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(cfg["run"]["max_submissions"], 5)
         self.assertEqual(cfg["run"]["max_per_employer"], 1)
         self.assertEqual(cfg["filters"]["preferred_locations"], ["Jaipur", "Remote"])
+        self.assertTrue(cfg["filters"]["restrict_locations"])
+        self.assertTrue(cfg["filters"]["require_java"])
+        self.assertFalse(cfg["filters"]["allow_flexcube"])
+        self.assertFalse(cfg["filters"]["allow_banking_consultants"])
+        self.assertEqual(cfg["filters"]["preferred_age_hours"], 72)
+        self.assertEqual(cfg["filters"]["max_age_days"], 7)
         with self.assertRaises(Blocked):
             require_preview(self.store, cfg)
         self.store.put("preview-ok.json", json.dumps(dict(valid=True, settings_id=settings_id(self.store, cfg))).encode())
@@ -57,6 +66,7 @@ class OnboardingTests(unittest.TestCase):
 
     def test_custom_search_and_matching(self):
         cfg = self.setup_app("Data Analyst, BI Analyst", "SQL, Power BI")
+        self.assertFalse(cfg["filters"]["require_java"])
         self.assertEqual(cfg["run"]["queries"], ["Data Analyst", "BI Analyst"])
         self.assertFalse(cfg["run"]["additional_queries"])
         for title, skills, experience, salary, action in (
@@ -72,6 +82,48 @@ class OnboardingTests(unittest.TestCase):
                       salary=salary, skills=skills, status="direct")
             with self.subTest(job=job):
                 self.assertEqual(evaluate(job, cfg["filters"]).action, action)
+
+    def test_rank_only_locations_and_optional_banking_searches(self):
+        cfg = self.setup_app(restrict="no", days="4", hours="36", java=("yes", "yes", "yes"))
+        f = cfg["filters"]
+        self.assertEqual((f["max_age_days"], f["preferred_age_hours"]), (4, 36))
+        self.assertFalse(f["restrict_locations"])
+        self.assertTrue(f["allow_flexcube"] and f["allow_banking_consultants"])
+        self.assertIn("Banking Consultant", cfg["run"]["additional_queries"])
+        self.assertIn("Oracle FLEXCUBE", cfg["run"]["additional_queries"])
+        for role in ("Banking Consultant", "FLEXCUBE Developer"):
+            job = Job(title=role, location="Pune", experience="2-4 years", skills="SQL")
+            self.assertEqual(evaluate(job, f).action, "apply")
+
+    def test_all_india_with_short_window_and_broad_roles(self):
+        cfg = self.setup_app(cities="", days="1", java=("no",))
+        f = cfg["filters"]
+        self.assertFalse(f["require_java"])
+        self.assertFalse(f["restrict_locations"])
+        self.assertEqual(f["preferred_locations"], [])
+        self.assertEqual(f["preferred_age_hours"], 24)
+        self.assertEqual(f["max_age_days"], 1)
+
+    def test_invalid_preferences_are_rejected_before_live_use(self):
+        cfg = self.setup_app()
+        for overrides in (dict(max_age_days=-1), dict(preferred_age_hours=0),
+                          dict(preferred_age_hours=49, max_age_days=2),
+                          dict(max_age_days=True), dict(restrict_locations="yes"),
+                          dict(preferred_locations=[]), dict(preferred_locations=["Pune, Jaipur"]),
+                          dict(allow_flexcube=1), dict(allow_banking_consultants="true"),
+                          dict(require_java="false"), dict(preferred_skills="Kafka")):
+            with self.subTest(change=overrides), self.assertRaises(ValueError):
+                validate_config(dict(cfg, filters=dict(cfg["filters"], **overrides)))
+
+    def test_prior_config_still_loads_and_remains_broad(self):
+        cfg = self.setup_app()
+        f = cfg["filters"]
+        for key in ("require_java", "allow_flexcube", "allow_banking_consultants",
+                    "restrict_locations", "max_age_days", "preferred_age_hours"):
+            del f[key]
+        validate_config(cfg)
+        job = Job(title="Backend Engineer", skills="REST APIs", location="Kolkata", experience="2-4 years")
+        self.assertEqual(evaluate(job, f).action, "apply")
 
     def test_update_pdf_preserves_configuration(self):
         cfg = self.setup_app(years="0")
