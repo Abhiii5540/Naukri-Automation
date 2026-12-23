@@ -51,7 +51,7 @@ class OnboardingTests(unittest.TestCase):
         self.assertFalse(cfg["filters"]["allow_flexcube"])
         self.assertFalse(cfg["filters"]["allow_banking_consultants"])
         self.assertEqual(cfg["filters"]["preferred_age_hours"], 72)
-        self.assertEqual(cfg["filters"]["max_age_days"], 7)
+        self.assertEqual(cfg["filters"]["max_age_days"], 0)
         with self.assertRaises(Blocked):
             require_preview(self.store, cfg)
         self.store.put("preview-ok.json", json.dumps(dict(valid=True, settings_id=settings_id(self.store, cfg))).encode())
@@ -104,9 +104,20 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(f["preferred_age_hours"], 24)
         self.assertEqual(f["max_age_days"], 1)
 
+    def test_explicit_unlimited_age_with_custom_priority_window(self):
+        cfg = self.setup_app(days="0", hours="36", role="Data Analyst", skills="SQL")
+        self.assertEqual(cfg["filters"]["max_age_days"], 0)
+        self.assertEqual(cfg["filters"]["preferred_age_hours"], 36)
+        self.store.put("preview-ok.json", json.dumps(dict(valid=True, settings_id=settings_id(self.store, cfg))).encode())
+        cfg["filters"]["max_age_days"] = 7
+        with self.assertRaises(Blocked):
+            require_preview(self.store, cfg)
+
     def test_invalid_preferences_are_rejected_before_live_use(self):
         cfg = self.setup_app()
         for overrides in (dict(max_age_days=-1), dict(preferred_age_hours=0),
+                          dict(max_age_days=False), dict(max_age_days=0.0), dict(max_age_days="0"),
+                          dict(preferred_age_hours=True), dict(preferred_age_hours=-1),
                           dict(preferred_age_hours=49, max_age_days=2),
                           dict(max_age_days=True), dict(restrict_locations="yes"),
                           dict(preferred_locations=[]), dict(preferred_locations=["Pune, Jaipur"]),

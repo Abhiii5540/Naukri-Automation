@@ -95,3 +95,27 @@ class PostedFieldTests(unittest.TestCase):
         self.assertEqual(job.posted, "47 hours ago")
         self.assertEqual(job, replace(job, posted="48 hours ago"))
         self.assertNotEqual(job, replace(job, title="Different role"))
+
+    def test_current_header_reads_own_date_and_ignores_suggested_jobs(self):
+        card = Job(url=BASE + PATH, title="Java Developer", company="Acme", posted="4 days ago")
+        page = """
+        <section class="styles_job-header-container___x"><h1>Java Developer</h1>
+          <div class="styles_jhc__comp-name__x"><a>Acme</a></div>
+          <div class="styles_jhc__bottom__x"><div class="styles_jhc__jd-stats__x">
+            STATS
+            <span>Openings: 10</span><span>Applicants: 100+</span>
+          </div><button id="apply-button">Apply</button></div>
+        </section>
+        <div class="job-desc">Develop Java apps.</div>
+        <aside>
+          <div class="styles_SJC__posted-date__x">Posted <span>19 days ago</span></div>
+          <section class="styles_job-header-container___x">
+            <h1>Another job</h1><span>Posted: Just now</span>
+          </section>
+        </aside>"""
+        stats = '<span class="styles_jhc__stat__x">Posted: <span>2 weeks ago</span></span>'
+        self.html[PATH] = page.replace("STATS", stats)
+        self.assertEqual(self.site.details(card).posted, "2 weeks ago")
+        self.html[PATH] = page.replace("STATS", "")
+        self.assertEqual(self.site.details(card).posted, "4 days ago")
+        self.assertEqual(self.site.details(replace(card, posted="")).posted, "")

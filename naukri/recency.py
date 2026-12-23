@@ -9,6 +9,11 @@ _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 _RELATIVE = re.compile(
     r"(?:(\d{1,6})\s*|an? )(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)(?:\s*ago)?"
 )
+_COARSE = re.compile(
+    r"(?:(\d{1,6})\s*\+?\s*|an? )(hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|years?|yrs?)"
+    r"(?:\s+ago)?"
+)
+_MIN_HOURS = {"h": 1, "d": 24, "w": 7 * 24, "m": 28 * 24, "y": 365 * 24}
 _ISO = re.compile(
     r"\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
     r"(?: ?(?:z|utc|ist|[+-]\d{2}:?[0-5]\d))?)?"
@@ -66,23 +71,41 @@ def freshness(label: str, as_of: datetime, preferred_age_hours: int = _DEFAULT_H
     return window + 1 - int(age) if age is not None and age <= window else 0
 
 
+def _minimum_hours(label: str) -> int | None:
+    """Coarse labels give a lower bound. They cannot prove a listing is fresh."""
+    coarse = _COARSE.fullmatch(_normalize(label))
+    if not coarse:
+        return None
+    count = int(coarse[1] or "1")
+    return count * _MIN_HOURS[coarse[2][0]] if count else None
+
+
+def posting_age_hours(card_label: str, detail_label: str, as_of: datetime) -> float | None:
+    """Rank by the older available age, using lower bounds for coarse labels."""
+    ages = []
+    for label in (card_label, detail_label):
+        seconds = posting_age(label, as_of)
+        hours = seconds / 3600 if seconds is not None else _minimum_hours(label)
+        if hours is not None:
+            ages.append(hours)
+    return max(ages, default=None)
+
+
 def age_band(label: str, as_of: datetime, filters: dict) -> str:
-    """Use rounded day labels as displayed. Week and '+' labels are only lower bounds."""
+    """A zero maximum keeps older listings eligible. Missing dates still need review."""
     if "max_age_days" not in filters:
         return "fresh"
     age = posting_age(label, as_of)
-    limit = filters["max_age_days"] * 86400
+    days = filters["max_age_days"]
     if age is None:
-        coarse = re.fullmatch(
-            r"(?:(\d{1,6})\+?|an?)\s*(hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|years?|yrs?)"
-            r"(?:\s+ago)?", _normalize(label))
-        if coarse:
-            scale = {"h": 3600, "d": 86400, "w": 604800, "m": 28 * 86400, "y": 365 * 86400}
-            minimum = int(coarse[1] or "1") * scale[coarse[2][0]]
-            if minimum > limit:
+        minimum = _minimum_hours(label)
+        if minimum is not None:
+            if days == 0:
+                return "fallback"
+            if minimum > days * 24:
                 return "expired"
         return "unknown"
-    if age > limit:
+    if days != 0 and age > days * 86400:
         return "expired"
     # The hard cutoff above always wins, including when a shorter limit is set
     # without a preferred window. Older configurations have no age cutoff.

@@ -7,8 +7,8 @@ After a successful preview, you can run it once or schedule it for **8 AM IST**.
 ## What happens during a live run
 
 1. **Résumé refresh.** The app checks your profile and application history. If you're below your daily limit, it re-uploads your approved PDF and verifies the upload.
-2. **Job search.** It checks recommendations and keyword searches. By default, jobs posted within 72 hours get the first pass across all sources. Older posts up to seven days old can fill remaining slots.
-3. **Matching.** Choose a Java-focused search or supply your own titles and skills. Set your preferred cities and decide whether to exclude other places. Experience and salary filters apply in both passes. Expired walk-ins are skipped.
+2. **Job search.** The app checks recommendations and keyword searches together. New installations prioritize the last **72 hours**. If slots remain, it checks day 4, then day 5 and so on. [Choose your own posting window](#choose-how-far-back-to-search) or set a firm cutoff.
+3. **Matching.** Choose a Java-focused search or supply your own titles and skills. Set your preferred cities and decide whether to exclude other places. Experience and salary filters apply at every age. Expired walk-ins are skipped.
 4. **Applications.** It skips known duplicates, prioritizes different employers and uses your saved answers for supported recruiter questions. The default limits are five applications per day and one per employer. You can adjust both.
 5. **Daily report.** Open the report from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
 
@@ -70,7 +70,7 @@ Double-click **Setup.cmd**. It creates `.venv`, installs [Playwright](requiremen
 | Minimum annual pay | `12` | Accepts a pay ceiling of ₹12 lakh per year or higher |
 | Indian cities or Remote | `Pune, Bengaluru, Remote` | Lists acceptable options in priority order. Leave blank for all India |
 | Only these locations? | `yes` | Excludes other places. Choose `no` to keep them eligible |
-| Maximum posting age | `7` days | Skips older posts |
+| Maximum posting age | `0` | No upper age limit. Enter `7` to exclude jobs older than one week |
 | Priority window | `72` hours | Checks these first across recommendations and searches |
 | Daily limit | `5` | Reserves at most five slots, including applications already seen today |
 | Roles per employer | `1` | Prioritizes different companies |
@@ -131,7 +131,7 @@ allow_banking_consultants = true
 preferred_locations = ["Bengaluru", "Remote", "Gurugram", "Noida", "Delhi", "Hyderabad"]
 restrict_locations = true
 preferred_age_hours = 72
-max_age_days = 7
+max_age_days = 0
 
 [run]
 recommended = true
@@ -148,9 +148,9 @@ max_per_employer = 1
 | Backend Engineer, Java or Python, Bengaluru, 1 day old | Eligible. Roles that explicitly require Java rank higher within the same city and pass |
 | Full Stack Developer, Spring Boot and React, remote, 2 days old | Eligible in the first pass |
 | Backend Developer, Go and REST APIs, Noida, 3 hours old | Skipped because there is no Java-stack evidence |
-| FLEXCUBE Consultant, PL/SQL, Hyderabad, 5 days old | Eligible in the second pass if a slot remains |
+| FLEXCUBE Consultant, PL/SQL, Hyderabad, 5 days old | Eligible after the first 72 hours and day 4 if a slot remains |
 | Java Developer, Jaipur only, 6 hours old | Skipped because Jaipur is outside the list |
-| Java Developer, Bengaluru, 8 days old | Skipped even if the daily target is unmet |
+| Java Developer, Bengaluru, 8 days old | Eligible after day 7. Set `max_age_days = 7` to skip it |
 | Freshly reposted Java walk-in with a past event date | Skipped because the event has ended |
 
 **Role rules.** With `require_java = true`, Java, Core Java, J2EE, J2SE, Spring, Spring Boot, Spring MVC or Hibernate can qualify development roles, including mixed stacks. JavaScript alone does not count as Java. Kafka, APIs, microservices, React and Node.js alone are also insufficient. The FLEXCUBE and banking consultant switches are independent. Unrelated roles such as training and testing stay excluded.
@@ -160,9 +160,41 @@ For broader built-in matching, use `require_java = false` with `broad_role_match
 ### Location and posting windows
 
 - **Location.** Enter individual Indian cities or `"Remote"` in the order you want. With `restrict_locations = true`, at least one option must match. Bangalore and Bengaluru, Gurgaon and Gurugram, and New Delhi and Delhi are equivalent. A regional label such as Delhi/NCR needs its own entry. With `false`, other Indian locations remain eligible and preferences affect scoring. Search settings alone never authorize a relocation answer. Review [screening.example.toml](screening.example.toml) separately.
-- **Posting age.** The first pass covers every source, including deeper search pages. With a daily limit of five, four fresh applications leave room for one older match. The same company, salary, location and skill rules apply throughout. The app checks the listing again before Apply. It uses Naukri's displayed age, so “3 days ago” counts as 72 hours. If a label such as “1 week ago” leaves the cutoff uncertain, the app looks for a precise detail-page date and sends unresolved matches to manual review.
-- **Change the windows.** For a 24-hour first pass and a four-day maximum, use `preferred_age_hours = 24` and `max_age_days = 4`. For the last 48 hours only, use `48` and `2`. Both are positive whole numbers. The priority window cannot exceed the maximum age. Suspected walk-ins with unclear dates go to review.
 - **Daily limits.** Set `max_submissions` from 1 to 50 and `max_per_employer` from 1 to 3. Each age pass prioritizes different employers before a second or third distinct role at the same company. The app can finish below your target.
+
+### Choose how far back to search
+
+**New installs** prioritize the last three days and then consider older openings one day at a time. **Upgrading?** Your existing `config.toml` stays in place. If it says `max_age_days = 7`, the seven-day limit remains active until you change it.
+
+Edit these two keys under the existing `[filters]` section of `config.toml`, save, then run **Sign-in.cmd** to preview the results.
+
+| Your preference | `preferred_age_hours` | `max_age_days` |
+| --- | ---: | ---: |
+| Last 72 hours first, then older jobs as needed | `72` | `0` |
+| Last 72 hours first, stop at one week | `72` | `7` |
+| Last 24 hours first, stop at two weeks | `24` | `14` |
+| Only the last 48 hours | `48` | `2` |
+
+`preferred_age_hours` is a positive whole number. `max_age_days` is a whole number of days. **Zero removes only the posting-age cutoff.** A positive limit must cover the priority window. The daily application and time limits still apply.
+
+**Example.** With five slots and the default windows, suppose three jobs from the last 72 hours qualify. One more match on day 4 leaves one slot. If day 5 has no matches, the app checks day 6 next. Every opening still has to pass your role, location, pay, experience, employer and duplicate checks.
+
+The app reads the posting date from the job card and the listing header, then checks again before applying. Without an upper limit, it groups “1 week ago” with day 7 and “3+ weeks ago” with day 21 or later. These are estimates. With a fixed cutoff, a rounded label that cannot establish eligibility needs a more precise date. Unresolved dates and unclear interview schedules go to manual review.
+
+<details>
+<summary>Optional live recheck after widening today's cutoff</summary>
+
+If today's run finished below your limit, you can **submit additional applications** once that same day. Increase only `max_age_days` or change a positive value to `0`. Run **Sign-in.cmd** again and review the new preview. Then run this command in PowerShell from the project folder on a PC using India Standard Time.
+
+```powershell
+.\.venv\Scripts\python.exe -m naukri run-now --date (Get-Date -Format yyyy-MM-dd) --extend-age
+```
+
+The app requires a completed run, a verified résumé upload, a confirmed application in Naukri history and unused slots. It refreshes recommendations and the first search pages, then rechecks unattempted listings held back by age. It keeps the original upload, earlier attempts and daily limits. If Naukri has already reported a quota stop, wait for the next day.
+
+You can skip this command and let the next scheduled run use your previewed settings.
+
+</details>
 
 ### Custom roles
 

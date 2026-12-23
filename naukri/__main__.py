@@ -71,7 +71,8 @@ def login(store, cfg):
 
 def show(report):
     # Keep identifying data and full listing history out of shared/cloud log streams.
-    print(json.dumps({k: v for k, v in report.items() if k not in ("items", "resume_hash", "filters", "observed_today")}, indent=2), flush=True)
+    private = {"items", "resume_hash", "settings_id", "filters", "observed_today"}
+    print(json.dumps({k: v for k, v in report.items() if k not in private}, indent=2), flush=True)
     return 0 if report.get("state") in ("complete", "duplicate", "outside_window") else 1
 
 
@@ -169,11 +170,15 @@ def main(argv=None):
                         help="Report only. Estimate missing scores from a historic run's saved fields.")
     parser.add_argument("--resume-after-check", action="store_true",
                         help="Recheck an interrupted run-now attempt, then continue without repeating it.")
+    parser.add_argument("--extend-age", action="store_true",
+                        help="Recheck age exclusions once after widening today's limit. Requires run-now and --date.")
     args = parser.parse_args(argv)
     if args.estimate_scores and args.command != "report":
         parser.error("--estimate-scores is only available for offline report generation.")
     if args.resume_after_check and args.command != "run-now":
         parser.error("Only run-now supports --resume-after-check.")
+    if args.extend_age and (args.command != "run-now" or args.resume_after_check):
+        parser.error("Use --extend-age only with run-now and today's --date.")
     if args.date is not None and args.command != "run-now":
         parser.error("--date is only for a one-off run-now.")
     if hasattr(os, "umask"):
@@ -211,7 +216,7 @@ def main(argv=None):
             parser.error("An on-demand run requires today's explicit IST --date.")
         if args.command == "daily" and not scheduled_time(moment):
             return 0
-        if not args.resume_after_check and store.get(f"runs/{moment.date().isoformat()}.json")[1]:
+        if not (args.resume_after_check or args.extend_age) and store.get(f"runs/{moment.date().isoformat()}.json")[1]:
             if args.command == "run-now":
                 print("A run has already started today. Check the report.")
             return 0
@@ -229,7 +234,8 @@ def main(argv=None):
     except OSError:
         observations = None
     report = run(store, cfg, browser, live=live, manual_day=args.date, observations=observations,
-                 resume_after_check=args.resume_after_check, renew_login=renew_login if live else None)
+                 resume_after_check=args.resume_after_check, extend_age=args.extend_age,
+                 renew_login=renew_login if live else None)
     if "mode" in report:
         try:
             publish(display_copy(report, store, cfg, observations) if observations is not None else report)

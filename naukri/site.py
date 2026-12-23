@@ -621,8 +621,11 @@ class Naukri:
         status = self._status()
         if status == "direct" and not desc:
             status = "unknown"
-        header = p.locator("[class*='jd-header']:visible").filter(has=p.locator(_TITLE))
-        posted = header.evaluate_all("nodes => nodes.map(" + _POSTED_JS + ").find(Boolean) || ''")
+        # Both layouts put the date in the main job header. If its date is
+        # missing, fall back to the card without reading suggested jobs below.
+        header = p.locator("[class*='jd-header']:visible, [class*='job-header-container']:visible").filter(
+            has=p.locator(f":is({_TITLE}):visible")).first
+        posted = header.evaluate_all("nodes => nodes.length ? (" + _POSTED_JS + ")(nodes[0]) : ''")
         return replace(
             card, title=title, company=company or card.company, status=status,
             posted=posted or card.posted,

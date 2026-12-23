@@ -103,9 +103,10 @@ def configure(root=ROOT, *, replace_pdf=False):
         years = _number("Actual years of experience, e.g. 2.5", 0, 30)
         pay = _number("Minimum annual pay in LPA, e.g. 12", 0.01, 990)
         cities, restricted = _locations()
-        days = _number("Maximum posting age in days", 1, 365, 7, whole=True)
-        hours = _number("Prioritize posts this many hours old or newer", 1, 24 * days,
-                        min(72, 24 * days), whole=True)
+        days = _number("Maximum posting age in days (0 for no upper limit)", 0, 365, 0, whole=True)
+        max_hours = 24 * (days or 365)
+        hours = _number("Prioritize posts this many hours old or newer", 1, max_hours,
+                        min(72, max_hours), whole=True)
         limit = _number("Daily application limit, including existing applications", 1, 50, 5, whole=True)
         cap = _number("Distinct roles per employer per day", 1, 3, 1, whole=True)
         print("Press Enter for built-in developer and technical consultant matching.")
@@ -142,7 +143,10 @@ def configure(root=ROOT, *, replace_pdf=False):
     print("Locations:", ", ".join(f.get("preferred_locations", [])) or "India",
           "(only)" if f.get("restrict_locations") else "(India-wide)")
     if "max_age_days" in f:
-        print(f"Posting age: up to {f['max_age_days']} days, newest matches first.")
+        days = f["max_age_days"]
+        hours = min(f.get("preferred_age_hours", 72), days * 24) if days else f.get("preferred_age_hours", 72)
+        limit = f"maximum {days} day(s)" if days else "no upper age limit"
+        print(f"Posting age: first {hours} hours prioritized, {limit}.")
     print(f"Limit: {cfg['run']['max_submissions']} per day, {cfg['run']['max_per_employer']} per employer")
     print("A live run re-uploads your PDF first. Live runs require a successful preview.")
     if _answer("Save the local settings and PDF copy? Type YES", "no").casefold() != "yes":

@@ -4,11 +4,13 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import math
 import re
 import time
 import tomllib
 from collections import Counter
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +22,7 @@ from .locations import location_rank, valid_location
 from .matching import evaluate, evaluate_external, experience_excluded, role_evidence
 from .java_policy import java_priority
 from .models import Blocked, Job, LoginRequired, SiteError
-from .recency import age_band, posting_age, posting_band
+from .recency import age_band, posting_age, posting_age_hours, posting_band
 from .storage import Conflict
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
@@ -54,11 +56,13 @@ def validate_config(cfg):
     for name in ("require_java", "allow_flexcube", "allow_banking_consultants", "restrict_locations"):
         if name in f and type(f[name]) is not bool:
             raise ValueError(f"[filters] {name} must be true or false.")
-    for name in ("preferred_age_hours", "max_age_days"):
-        if name in f and (type(f[name]) is not int or f[name] < 1):
-            raise ValueError(f"[filters] {name} must be a positive whole number.")
-    if ("max_age_days" in f and "preferred_age_hours" in f
-            and f["preferred_age_hours"] > f["max_age_days"] * 24):
+    hours = f.get("preferred_age_hours", 72)
+    days = f.get("max_age_days", 0)
+    if type(hours) is not int or hours < 1:
+        raise ValueError("[filters] preferred_age_hours must be a positive whole number.")
+    if type(days) is not int or days < 0:
+        raise ValueError("[filters] max_age_days must be a whole number. Use 0 for no upper limit.")
+    if days and "preferred_age_hours" in f and hours > days * 24:
         raise ValueError("preferred_age_hours cannot exceed max_age_days times 24.")
     cities = f.get("preferred_locations", [])
     if not isinstance(cities, list) or any(not isinstance(city, str) or not city.strip() for city in cities):
@@ -219,8 +223,53 @@ def search_plan(opts, filters, *, live):
             yield (phrase + " (salary filters)", phrase, salary if live else 1, {"salary_bands": True})
 
 
+def _age_recheck(row):
+    """Only reconsider unattempted age exclusions, never an application."""
+    return not row.get("attempted") and not row.get("reserved") and (
+        (row["status"] == "skip" and row["reason"] == "Posting age exceeds the configured maximum.") or
+        (row["status"] == "review" and row["reason"].startswith(
+            ("Posting age could not be verified", "Verify posting age before applying on the employer website."))))
+
+
+def _claim_age_extension(store, cfg, key, day, start):
+    """Archive and claim one same-day follow-up after a user widens the posting limit."""
+    require_preview(store, cfg)
+    raw, version = store.get(key)
+    report = json.loads(raw) if raw else {}
+    old_filters = report.get("filters", {})
+    old_limit = old_filters.get("max_age_days", 0)
+    new_limit = cfg["filters"].get("max_age_days")
+    if (not old_limit or new_limit is None or (new_limit and new_limit <= old_limit)
+            or dict(old_filters, max_age_days=new_limit) != cfg["filters"]):
+        raise Blocked("Only max_age_days can change. Increase the previous limit or set it to 0.")
+    # Check the whole account, run settings and authorized answers on runs
+    # that recorded them. Older versions saved only the filters, PDF and limit.
+    if "settings_id" in report and report["settings_id"] != settings_id(store, dict(cfg, filters=old_filters)):
+        raise Blocked("Settings or screening answers changed since the original run.")
+    rows = report.get("items", [])
+    if not (report.get("mode") == "daily" and report.get("day") == day
+            and report.get("state") == "complete" and report.get("finished")
+            and not report.get("age_extension_started") and not report.get("quota_reached")
+            and not report.get("errors") and not report.get("login_required")
+            and report.get("resume") == "verified" and report.get("resume_hash") == cfg["account"]["sha256"]
+            and report.get("submission_target") == submission_target(cfg["run"])
+            and report.get("submission_slots_used", 50) < report["submission_target"]
+            and any(row.get("history_verified") and row["status"] == "confirmed" for row in rows)
+            and not any(row["status"] == "uncertain" for row in rows)
+            and any(_age_recheck(row) for row in rows)):
+        raise Blocked("No completed run with verified history and spare slots for an age extension.")
+    processed = {job_key(Job(url=row["url"])) for row in rows}
+    if len(processed) != len(rows):
+        raise Blocked("Check duplicate job IDs in the original report.")
+    store.put(f"audit/{day}-before-age-extension.json", raw, expected=0)
+    report["before_age_finished"] = report.pop("finished")
+    report.update(state="running", filters=cfg["filters"], settings_id=settings_id(store, cfg),
+                  age_extension_started=start.isoformat())
+    return report, store.put(key, encode(report), expected=version), processed
+
+
 def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
-        resume_after_check=False, catch_up=False, renew_login=None, observations=None):
+        resume_after_check=False, catch_up=False, renew_login=None, observations=None, extend_age=False):
     start = clock().astimezone(IST)
     day = start.date().isoformat()
     # A manual run must name the current IST date and shares the daily reservation.
@@ -238,7 +287,11 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
     report_version = None
     prior = None
     processed = set()
-    if catch_up:
+    if extend_age:
+        if not manual or resume_after_check or catch_up:
+            raise Blocked("An age extension requires an explicit date and no other continuation.")
+        report, report_version, processed = _claim_age_extension(store, cfg, key, day, start)
+    elif catch_up:
         # Explicit same-date continuation only. The scheduled worker never sets this flag.
         if not manual or resume_after_check:
             raise Blocked("A catch-up needs an explicit manual date.")
@@ -286,6 +339,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
         report = previous
     elif live:
         report["resume_hash"] = cfg["account"]["sha256"]
+        report["settings_id"] = settings_id(store, cfg)
         try:
             report_version = store.put(key, encode(report), expected=0)
         except Conflict:
@@ -294,6 +348,12 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
         store.put("preview-ok.json", encode({"valid": False}))
         preview_settings = settings_id(store, cfg)
     opts, account = cfg["run"], cfg["account"]
+    if extend_age:
+        # Refresh the first pages for new matches before drawing on the saved
+        # listings. Do not enable additional search modes the user disabled.
+        opts = dict(opts, additional_queries=[], pages_per_query=1, priority_queries=[],
+                    experience_pages_per_query=min(1, opts.get("experience_pages_per_query", 0)),
+                    salary_pages_per_query=0, expansion_last_page=0)
     target = submission_target(opts)
     ledger = {}
     sent_today = set(report.get("observed_today", []))
@@ -342,9 +402,11 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
         if job.posted:
             row["posted"] = job.posted
         row.update(status=status, reason=reason, source=source_for.get(job.url, ""))
-        if catch_up and job_key(job) in held:
-            # Replace only a previously deferred row. Unvisited rows stay in the report.
+        if (catch_up or extend_age) and job_key(job) in held:
+            # Replace an existing row rather than duplicating it in the report.
             old = held.pop(job_key(job))
+            if extend_age:
+                old.clear()
             old.update(row)
             return old
         report["items"].append(row)
@@ -407,6 +469,8 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 for e in saved_ledger.values()):
             raise Blocked("Invalid application history. Restore it before continuing.")
         ledger = saved_ledger
+        if extend_age and any(ledger.get(i, {}).get("day") != day for i in attempted):
+            raise Blocked("Application history and the original report disagree.")
         if live:
             yesterday = (start.date() - timedelta(days=1)).isoformat()
             raw_previous, _ = store.get(f"runs/{yesterday}.json")
@@ -442,7 +506,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                             raise Blocked("Today's application budget is already used. No new applications attempted.")
                     break
                 except LoginRequired:
-                    if (not live or not renew_login or prior or catch_up or expired()
+                    if (not live or not renew_login or prior or catch_up or extend_age or expired()
                             or report.get("login_prompted")):
                         raise
                     browsers.close()
@@ -470,7 +534,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 save()  # Atomically claim the previous report before any new submission.
                 version = store.put("history.json", encode(ledger), expected=version)
                 refresh_history()
-            elif catch_up:
+            elif catch_up or extend_age:
                 anchors = [item for ident, item in attempted.items()
                            if item.get("history_verified") and item["status"] == "confirmed"
                            and ledger.get(ident, {}).get("day") == day
@@ -495,6 +559,21 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
 
             queue = {}
             held = {}
+            restored = set()
+            if extend_age:
+                for row in report["items"]:
+                    if not _age_recheck(row):
+                        continue
+                    card = Job(**{k: row.get(k, "") for k in (
+                        "url", "title", "company", "location", "experience", "salary", "posted")})
+                    ident = job_key(card)
+                    processed.remove(ident)
+                    queue[ident], held[ident] = card, row
+                    restored.add(ident)
+                    source_for[card.url] = row.get("source", "")
+                    if row["status"] == "skip":
+                        row.update(status="deferred", reason="Not yet rechecked under the wider posting age limit.")
+                report["age_candidates"] = len(restored)
             familiar = set()
             previous_roles = set()
             def role_identity(r):
@@ -528,7 +607,12 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                         ident = job_key(card)
                         returned.add(ident)
                         if ident in queue or ident in processed:
-                            if ident in held and not queue[ident].posted and card.posted:
+                            if ident in restored and card.posted:
+                                # This ID is already scheduled with the saved batch.
+                                source_for[card.url] = held[ident].get("source", label)
+                                queue[ident] = card
+                                restored.discard(ident)
+                            elif ident in held and not queue[ident].posted and card.posted:
                                 queue[ident] = card
                             continue
                         source = label
@@ -578,7 +662,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 filters["official_notice_days"] = answers["official_notice_days"]
             rounds = CompanyTurns(1 if catch_up else opts.get("max_per_employer", 2), report["items"])
             recognised = set(attempted)
-            if catch_up:
+            if catch_up or extend_age:
                 for row in report["items"]:
                     ident = job_key(Job(url=row["url"]))
                     if ident in sent_today and ident not in recognised:
@@ -605,18 +689,27 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
             tabs = {}
             sequence = 0
 
-            def priority(job, band, turn, score, action, as_of):
+            def priority(card, job, band, turn, score, action, as_of):
                 city = location_rank(job.location, filters["preferred_locations"]) if filters.get("restrict_locations") else 0
                 strength = (java_priority(*role_evidence(job, filters), filters)
                             if filters.get("require_java") and not filters.get("custom_titles") else 2)
-                age = posting_age(job.posted, as_of)
-                # Preserve the previous ordering for users without a hard cutoff.
-                if "max_age_days" not in filters and age is not None and age > 3600 * filters.get("preferred_age_hours", 72):
-                    age = None
+                preferred = filters.get("preferred_age_hours", 72)
+                tier = 0
+                if "max_age_days" in filters:
+                    age = posting_age_hours(card.posted, job.posted, as_of)
+                    if band == "fallback":
+                        # Complete each older day across all sources before going
+                        # further back. Coarse ages must stay behind fresh posts.
+                        tier = max(preferred // 24 + 1, math.ceil((age or 0) / 24))
+                else:
+                    # Older configs used seconds only to sort recent listings.
+                    age = posting_age(job.posted, as_of)
+                    if age is not None and age > 3600 * preferred:
+                        age = None
                 name = employer_key(job.company)
                 source = source_for.get(job.url, "")
                 tab = tabs.setdefault(source, len(tabs)) if source.startswith("Recommended") else 100
-                return (band == "fallback", turn, name in familiar or name == "(undisclosed)",
+                return (tier, turn, name in familiar or name == "(undisclosed)",
                         city if city is not None else 100, -strength, age if age is not None else float("inf"),
                         tab, {"apply": 0, "review": 1, "skip": 2}[action], -score)
 
@@ -626,10 +719,10 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 as_of = clock()
                 band = band or age_band(job.posted, as_of, filters)
                 d = decision or evaluate(job, filters)
-                if observations is not None and checked is None:
+                if observations is not None and checked is None and ident not in restored:
                     observations[card.url] = (card, "card", d.score)
                 sequence += 1
-                key = priority(job, band, turn, d.score, d.action, as_of)
+                key = priority(card, job, band, turn, d.score, d.action, as_of)
                 heapq.heappush(pending, (key, sequence, ident, card, checked, turn, band))
 
             def drain(batch=None):
@@ -640,7 +733,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 fallback_started = False
                 while pending:
                     key = pending[0][0]
-                    if batch is not None and key[:5] != (False, 1, False, 0, -2):
+                    if batch is not None and key[:5] != (0, 1, False, 0, -2):
                         return
                     if key[0] and not fallback_started and live and since_check:
                         # Reconcile direct applications and employer-site redirects
@@ -649,7 +742,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                         include_manual_employers()
                         since_check = 0
                         save()
-                    fallback_started |= key[0]
+                    fallback_started = fallback_started or bool(key[0])
                     yield heapq.heappop(pending)
 
             def expanded_searches():
@@ -685,12 +778,14 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                         save()
                 if not full() and not expired():
                     batch = {ident: queue[ident] for ident in held} if catch_up else keyword_cards()
+                    if extend_age:
+                        batch.update((ident, queue[ident]) for ident in held)
                     include_manual_employers()
                     yield from drain(batch)
                 yield from expanded_searches()
                 yield from drain()
 
-            verified_details = report.get("verified_details", 0) if catch_up else 0
+            verified_details = report.get("verified_details", 0) if catch_up or extend_age else 0
             detail_failures = 0
             since_check = 0
             for key_order, _, ident, card, checked, turn, band in in_employer_order():
@@ -705,6 +800,8 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     record(card, "skip", "Posting age exceeds the configured maximum.")
                     continue
                 if band == "fallback" and full():
+                    if extend_age and ident in held and held[ident]["status"] == "review":
+                        continue  # Preserve outstanding manual checks and company-site links.
                     record(checked or card, "deferred", "Daily submission budget reached before older listings.")
                     continue
                 if turn > 1:
@@ -749,7 +846,10 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 # Read qualified cards even when salary is missing. Only a detail page
                 # reliably identifies company-site applications. Never follow that link.
                 try:
-                    job = site.details(card)
+                    # A saved timestamp can guide ordering but cannot authorize
+                    # Apply. Obtain the current posting date from the live page.
+                    live_card = replace(card, posted="") if ident in restored else card
+                    job = site.details(live_card)
                     if job_key(job) != ident or not job.title.strip() or not job.company.strip():
                         raise SiteError("Could not verify the employer and job ID.")
                 except Blocked:
@@ -779,7 +879,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                 if event:
                     record(job, event.action, event.reason)
                     continue
-                resolved = posting_band(card.posted, job.posted, clock(), filters)
+                resolved = posting_band(live_card.posted, job.posted, clock(), filters)
                 if resolved == "expired":
                     record(job, "skip", "Posting age exceeds the configured maximum.")
                     continue
@@ -816,7 +916,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     record(job, "duplicate", "Identical employer, title, location and description.")
                     continue
                 if resolved == "unknown":
-                    record(job, "review", "Posting age could not be verified within the configured age limit.")
+                    record(job, "review", "Posting age could not be verified.")
                     continue
                 choice = rounds.plan(job.company, job.title, turn > 1)
                 if choice in {"same_role", "limit"}:
@@ -829,7 +929,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     continue
                 # A card may omit important details or show a younger posting.
                 # Reopen deferred jobs and check them again before reserving a slot.
-                if priority(job, resolved, turn, result.score, result.action, clock())[:5] > key_order[:5]:
+                if priority(card, job, resolved, turn, result.score, result.action, clock())[:5] > key_order[:5]:
                     enqueue(ident, card, checked=job, turn=turn, band=resolved, decision=result)
                     continue
                 if full():
@@ -844,7 +944,7 @@ def run(store, cfg, browser_factory, *, live, clock=now, manual_day=None,
                     raise Blocked("Stopped before Apply. Check résumé status and time window.")
                 # A relative age isn't part of Job equality. Check the fresh DOM
                 # immediately before the click, even on repeats or manual runs.
-                site.posting_allowed = lambda current, first=card.posted, tier=resolved: (
+                site.posting_allowed = lambda current, first=live_card.posted, tier=resolved: (
                     posting_band(first, current.posted, clock(), filters) == tier)
                 # Commit a reservation before touching Apply. On a crash, never click the same job again.
                 row = record(job, "uncertain", "Attempt started. Check Applied Jobs before any retry.")

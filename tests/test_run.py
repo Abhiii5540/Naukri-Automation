@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from naukri.models import Blocked, Job, LoginRequired, Outcome
-from naukri.run import IST, ROOT, earlier_submissions, encode, load_config, restricted_state, run
+from naukri.run import IST, ROOT, earlier_submissions, encode, load_config, restricted_state, run, settings_id
 from naukri.storage import LocalStore
 
 TIME = datetime(2026, 12, 17, 8, 0, tzinfo=IST)
@@ -351,6 +351,106 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([a.args[0].company for a in self.site.apply.call_args_list], ["Example","Example","Backup"])
         self.assertEqual([x["employer_pass"] for x in r["items"] if x.get("attempted")], ["first","second","first"])
         self.assertEqual(len(r["items"]), r["unique_results"])
+
+    def test_older_days_finish_in_order_across_sources_and_locations(self):
+        self.cfg["filters"]["max_age_days"] = 0
+        cards = [replace(JOB, posted=label, company=f"Org {i}", url=JOB.url[:-1]+str(i),
+                         location="Hyderabad" if i % 2 else "Bengaluru")
+                 for i, label in enumerate(("72 hours ago", "4 days ago", "5 days ago", "6 days ago",
+                                            "7 days ago", "8 days ago", "2 weeks ago", "3+ weeks ago"))]
+        self.site.recommended.return_value = cards[::2][::-1]
+        self.site.search.return_value = cards[1::2][::-1]
+        r = self.execute()
+        self.assertEqual(r["state"], "complete")
+        self.assertEqual([c.args[0].company for c in self.site.apply.call_args_list],
+                         [card.company for card in cards])
+
+    def test_live_detail_can_move_a_job_to_a_later_day_in_the_same_band(self):
+        self.cfg["filters"].update(preferred_age_hours=36, max_age_days=14)
+        old = replace(JOB, posted="2 days ago")
+        newer = replace(JOB, posted="6 days ago", company="Another", url=JOB.url[:-1]+"9")
+        self.site.search.return_value = [old, newer]
+        self.site.details.side_effect = lambda x: replace(x, posted="12 days ago") if x == old else x
+        self.execute()
+        self.assertEqual([c.args[0].company for c in self.site.apply.call_args_list], ["Another", "Example"])
+
+    def age_extension_fixture(self, limit=0):
+        self.cfg["run"]["max_submissions"] = 4
+        prior, manual = JOB.url[-12:], "123456789111"
+        self.site.sent_today.side_effect = lambda: {manual, prior} if self.site.apply.called else {manual}
+        week = replace(JOB, url=JOB.url[:-1]+"5", company="Week", posted="1 week ago")
+        later = replace(JOB, url=JOB.url[:-1]+"6", company="Older", posted="14 days ago")
+        self.site.search.return_value = [JOB, later, week]
+        report = self.execute()
+        self.assertEqual(report["counts"], {"confirmed": 1, "review": 1, "skip": 1})
+        self.site.resume_after_confirmation.return_value = True
+        self.cfg["filters"]["max_age_days"] = limit
+        self.site.search.return_value = [JOB, later]
+        self.site.details.side_effect = lambda x: week if x.url == week.url else x
+        return dict(live=True, clock=lambda: TIME.replace(hour=20),
+                    manual_day=TIME.date().isoformat(), extend_age=True)
+
+    def mark_previewed(self):
+        self.store.put("preview-ok.json", encode(dict(valid=True, settings_id=settings_id(self.store, self.cfg))))
+
+    def test_age_extension_requires_a_new_preview_and_reuses_the_daily_budget_once(self):
+        args = self.age_extension_fixture()
+        with self.assertRaises(Blocked):
+            run(self.store, self.cfg, self.launch, **args)
+        self.mark_previewed()
+        wrong_day = run(self.store, self.cfg, self.launch, **dict(args, manual_day="2026-12-16"))
+        self.assertEqual(wrong_day["state"], "outside_window")
+        r = run(self.store, self.cfg, self.launch, **args)
+        self.assertEqual(r["state"], "complete", r["errors"])
+        self.assertEqual([c.args[0].company for c in self.site.apply.call_args_list], ["Example", "Week", "Older"])
+        self.assertEqual(r["counts"], {"confirmed": 3})
+        self.assertEqual(r["submission_slots_used"], 4)
+        self.assertEqual(len({x["url"] for x in r["items"]}), len(r["items"]))
+        self.assertTrue(self.store.get("audit/2026-12-17-before-age-extension.json")[0])
+        self.assertEqual(self.site.refresh_resume.call_count, 1)
+        with self.assertRaises(Blocked):
+            run(self.store, self.cfg, self.launch, **args)
+
+    def test_age_extension_respects_a_wider_positive_cap_and_newly_discovered_posts(self):
+        args = self.age_extension_fixture(10)
+        self.mark_previewed()
+        self.site.recommended.return_value = [replace(JOB, company="Just listed", url=JOB.url[:-1]+"4")]
+        self.site.details.side_effect = lambda x: (
+            replace(x, posted="9 days ago", description="Java software", status="direct")
+            if x.company == "Week" else x)
+        r = run(self.store, self.cfg, self.launch, **args)
+        self.assertEqual(r["counts"], {"confirmed": 3, "skip": 1})
+        self.assertEqual([c.args[0].company for c in self.site.apply.call_args_list],
+                         ["Example", "Just listed", "Week"])
+
+    def test_age_extension_does_not_treat_a_saved_card_as_live_date_evidence(self):
+        args = self.age_extension_fixture()
+        self.mark_previewed()
+        self.site.search.return_value = [JOB]
+        self.site.details.side_effect = lambda card: replace(card, description="Java software", status="direct")
+        report = run(self.store, self.cfg, self.launch, **args)
+        self.assertEqual(report["counts"], {"confirmed": 1, "review": 2})
+        self.site.apply.assert_called_once_with(JOB)
+
+    def test_age_extension_rejects_changed_filters_settings_and_quota_stop(self):
+        args = self.age_extension_fixture()
+        self.cfg["filters"]["minimum_lpa"] -= 1
+        self.mark_previewed()
+        with self.assertRaises(Blocked):
+            run(self.store, self.cfg, self.launch, **args)
+        self.cfg["filters"]["minimum_lpa"] += 1
+        self.cfg["run"]["max_per_employer"] = 2
+        self.mark_previewed()
+        with self.assertRaises(Blocked):
+            run(self.store, self.cfg, self.launch, **args)
+        self.cfg["run"]["max_per_employer"] = 3
+        self.mark_previewed()
+        key = "runs/2026-12-17.json"
+        previous = json.loads(self.store.get(key)[0])
+        self.store.put(key, encode(dict(previous, quota_reached=True)))
+        with self.assertRaises(Blocked):
+            run(self.store, self.cfg, self.launch, **args)
+        self.site.apply.assert_called_once_with(JOB)
 
     def test_day_budget_49_fresh_one_old_and_no_duplicates(self):
         fresh = [replace(JOB, company=f"Company {i}", url=JOB.url[:-4]+f"{i:04d}") for i in range(49)]

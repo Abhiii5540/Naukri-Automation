@@ -17,10 +17,12 @@ require_java = true
 # Optional non-Java exceptions for people with banking experience.
 allow_flexcube = false
 allow_banking_consultants = false
-# Apply to recent matches from every source first. Only fill spare slots
-# with older posts up to the maximum. Set both to the same duration to skip fallback.
+# Check recent matches first, then older postings one day at a time.
+# Example: 72 prioritizes the first three days. Use 24 for one day.
 preferred_age_hours = 72
-max_age_days = 7
+# 0 = no upper age limit. Use 7 for a week, or 3 with 72 hours for recent jobs only.
+# When positive, the maximum must cover the whole priority window.
+max_age_days = 0
 # Short numeric ranges like 8-20 are LPA in the listing's salary field only.
 bare_salary_ranges_lpa = true
 # Extra exact advertised requirements. Screening answers always use your actual years.

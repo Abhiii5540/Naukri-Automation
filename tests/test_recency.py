@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from naukri.recency import age_band, freshness, posting_age, posting_band
+from naukri.recency import age_band, freshness, posting_age, posting_age_hours, posting_band
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -26,6 +26,44 @@ class RecencyTests(unittest.TestCase):
         self.assertGreater(freshness("4d", NOW, 120), 0)
         self.assertEqual(posting_age("Published on 2026-12-22 07:00 IST", NOW), 3600)
         self.assertIsNone(posting_age("yesterday or earlier", NOW))
+
+    def test_zero_maximum_retains_the_priority_window_without_an_upper_cutoff(self):
+        filters = dict(max_age_days=0, preferred_age_hours=36)
+        self.assertEqual(age_band("36h", NOW, filters), "fresh")
+        self.assertEqual(age_band("36h ago", NOW, {"max_age_days": 0}), "fresh")
+        self.assertEqual(age_band("37h", NOW, filters), "fallback")
+        self.assertEqual(posting_age_hours("just now", "", NOW), 0)
+        self.assertEqual(posting_age_hours("75 minutes ago", "", NOW), 1.25)
+        self.assertEqual(posting_age_hours("", "2026-12-14T02:30:00Z", NOW), 192)
+        for days in (4, 5, 6, 7, 8, 14, 31, 366):
+            label = f"Posted: {days} Days Ago"
+            self.assertEqual(age_band(label, NOW, filters), "fallback")
+            self.assertEqual(posting_age_hours(label, "", NOW), days * 24)
+
+    def test_coarse_dates_supply_a_minimum_age_only(self):
+        for label, days in (("2+ days ago", 2), ("1 week ago", 7), ("2 wks ago", 14),
+                            ("3+ weeks ago", 21), ("Posted: 30 + days ago", 30),
+                            ("a month ago", 28), ("2 months ago", 56), ("1 year ago", 365)):
+            with self.subTest(label=label):
+                self.assertEqual(age_band(label, NOW, {"max_age_days": 0}), "fallback")
+                self.assertEqual(posting_age_hours(label, "", NOW), days * 24)
+                self.assertEqual(age_band(label, NOW, {"max_age_days": days}), "unknown")
+                self.assertEqual(age_band(label, NOW, {"max_age_days": days - 1}), "expired")
+
+    def test_older_card_or_detail_controls_the_order(self):
+        for card, detail, days in (("1 week ago", "9 days ago", 9),
+                                   ("3+ weeks ago", "30+ days ago", 30),
+                                   ("3 weeks ago", "2 hours ago", 21),
+                                   ("8 Days Ago", "4 days ago", 8)):
+            self.assertEqual(posting_band(card, detail, NOW, {"max_age_days": 0}), "fallback")
+            self.assertEqual(posting_age_hours(card, detail, NOW), days * 24)
+
+    def test_unknown_dates_still_require_review_without_a_cutoff(self):
+        filters = dict(max_age_days=0)
+        for label in ("", None, "new", "2026-12-28", "Apply by 4 days", "0+ weeks ago", "3-5 yrs"):
+            self.assertEqual(age_band(label, NOW, filters), "unknown")
+            self.assertIsNone(posting_age_hours(label, "", NOW))
+        self.assertEqual(posting_band("4d ago", "invalid date", NOW, filters), "unknown")
 
     def test_two_posting_windows(self):
         filters = dict(preferred_age_hours=72, max_age_days=7)
