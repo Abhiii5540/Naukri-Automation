@@ -399,7 +399,7 @@ def _role(title: str, skills: str, details: str, *, expanded_requirements: str |
             return exclusion
         if java_filters is not None:
             from .java_policy import strict_java_role
-            return strict_java_role(title, expanded_requirements, java_filters)
+            return strict_java_role(title, expanded_requirements, java_filters, tags=skills)
         return _expanded_role(title, expanded_requirements)
     has_java = re.search(_JAVA, details)
     has_spring = re.search(_SPRING, details)
@@ -501,13 +501,19 @@ def _listed_salary(text: str, minimum: Decimal, filters: dict) -> tuple[Decision
     return _salary(text, minimum)
 
 
+def _term_pattern(term):
+    name = _clean(term)
+    suffix = r"(?![ .-]*script)" if name == "java" else ""
+    return r"(?<!\w)" + re.escape(name) + suffix + r"(?!\w)"
+
+
 def _contains_any(text, terms):
-    for term in terms:
-        name = _clean(term)
-        suffix = r"(?![ .-]*script)" if name == "java" else ""
-        if re.search(r"(?<!\w)" + re.escape(name) + suffix + r"(?!\w)", text):
-            return True
-    return False
+    return any(re.search(_term_pattern(term), text) for term in terms)
+
+
+def _custom_skills_match(text, filters):
+    matches = (re.search(_term_pattern(term), text) for term in filters["custom_skills"])
+    return all(matches) if filters.get("custom_skill_match") == "all" else any(matches)
 
 
 def role_evidence(job: Job, filters: dict) -> tuple[str, str]:
@@ -521,7 +527,22 @@ def role_evidence(job: Job, filters: dict) -> tuple[str, str]:
             and len(company.split()) > 1):
         role_title = re.sub(r"(?:\s+at\s+|\s+for\s+|\s*[-|@]\s*)" + re.escape(company)
                             + r"(?=$|\s*[-|,()])", " ", title)
-    requirements = _clean(" . ".join((job.skills or "", job.description or "")).replace("_", " "))
+    custom = filters.get("custom_titles")
+    strict = filters.get("require_java") and not custom
+    mode = filters.get("skill_evidence", "requirements" if strict else "full_listing")
+    if not (strict or custom):
+        mode = "full_listing"  # Preserve the broad built-in role policy.
+    text = job.description or ""
+    if mode != "requirements" and job.skills:
+        text = job.skills + "\n" + text
+    if strict:
+        return role_title, text  # Preserve lines for Java section and preference parsing.
+    requirements = _clean(text.replace("_", " ").replace("\n", " . "))
+    if custom and filters.get("custom_skills") and mode != "full_listing":
+        from .technology import sections
+        terms = "|".join(_term_pattern(term) for term in filters["custom_skills"])
+        core, preferred = sections(requirements, rf"(?:{terms})")
+        requirements = core + " . " + preferred
     return role_title, requirements
 
 
@@ -537,8 +558,8 @@ def _evaluate(job: Job, filters: dict, *, external: bool) -> Decision:
         role = None
         if not _contains_any(role_title, filters["custom_titles"]):
             role = Decision("skip", "Job title is outside the target roles.")
-        elif filters.get("custom_skills") and not _contains_any(role_title + " " + requirements, filters["custom_skills"]):
-            role = Decision("skip", "No custom skill matched the listing.")
+        elif filters.get("custom_skills") and not _custom_skills_match(role_title + " " + requirements, filters):
+            role = Decision("skip", "The listing did not meet the configured custom skill requirements.")
     else:
         role = _role(role_title, _clean(job.skills), details,
                      expanded_requirements=requirements if expanded else None,

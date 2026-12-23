@@ -21,6 +21,7 @@ from .events import event_decision
 from .locations import location_rank, valid_location
 from .matching import evaluate, evaluate_external, experience_excluded, role_evidence
 from .java_policy import java_priority
+from .technology import validate_technology
 from .models import Blocked, Job, LoginRequired, SiteError
 from .recency import age_band, posting_age, posting_age_hours, posting_band
 from .storage import Conflict
@@ -53,6 +54,7 @@ def load_config(path=ROOT / "config.toml"):
 
 def validate_config(cfg):
     a, f, r = cfg["account"], cfg["filters"], cfg["run"]
+    validate_technology(f)
     for name in ("require_java", "allow_flexcube", "allow_banking_consultants", "restrict_locations"):
         if name in f and type(f[name]) is not bool:
             raise ValueError(f"[filters] {name} must be true or false.")
@@ -105,7 +107,10 @@ def validate_config(cfg):
 def settings_id(store, cfg):
     """A preview must cover the actual candidate, filters and screening answers."""
     answers = store.get("screening.toml")[0]
-    return hashlib.sha256(encode(cfg) + b"\0" + answers).hexdigest()
+    # A preview made before the Java rules changed can't verify the new decisions.
+    filters = cfg["filters"]
+    policy = b"java-v2\0" if filters.get("require_java") and not filters.get("custom_titles") else b""
+    return hashlib.sha256(policy + encode(cfg) + b"\0" + answers).hexdigest()
 
 
 def require_preview(store, cfg):

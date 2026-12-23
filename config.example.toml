@@ -14,6 +14,16 @@ broad_role_matching = true
 # Built-in matching only. Custom titles below replace these role rules.
 # Require Java or a Java framework, including accepted language alternatives.
 require_java = true
+# These two lists apply to built-in Java matching. Use [] to turn either allowance off.
+# Choose from Python, Go, PHP, Ruby, Rust, C#, .NET, Scala, C++, Perl, Django, Laravel and Rails.
+# Accept a required language from this list when the employer explicitly prefers Java.
+java_preferred_with = ["Python"]
+# Accept a Java + language pairing when the employer leaves the primary language unclear.
+java_mixed_with = ["Python"]
+# In Java and custom modes, choose where the app looks for technology matches.
+# "requirements" checks the job title and description without optional sections.
+# "requirements_and_tags" also includes Key Skills. "full_listing" includes bonuses too.
+skill_evidence = "requirements"
 # Optional non-Java exceptions for people with banking experience.
 allow_flexcube = false
 allow_banking_consultants = false
@@ -41,6 +51,8 @@ preferred_skills = ["Java", "Spring Boot", "Microservices", "Kafka", "REST", "SQ
 # Empty custom_titles selects the built-in Java/backend matcher.
 custom_titles = []
 custom_skills = []
+# "any" requires one listed skill. "all" requires every skill. An empty list skips this check.
+custom_skill_match = "any"
 exclude_titles = ["Intern", "Trainee", "Trainer"]
 
 [run]

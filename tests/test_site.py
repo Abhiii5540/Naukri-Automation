@@ -161,6 +161,30 @@ class SiteTests(unittest.TestCase):
         self.pages[path] = header + "<p>No applications yet</p>"
         self.assertEqual(self.site.sent_today(), set())
 
+    def test_description_preserves_sections_and_separates_skill_chips(self):
+        card = next(self.site.search("Java Developer", 1))
+        description = """
+            <h3>Requirements</h3><ul><li>Strong   Python skills</li><li>SQL</li></ul>
+            <span hidden>Hidden skill</span>
+            <h3>Nice to have</h3><p>Azure<br>React</p>"""
+        tags = '<div class="styles_key-skills__x"><a>Java</a><a>Kafka</a></div>'
+        for layout in (f'<div class="job-desc-container">{description}{tags}</div>',
+                       f'<div class="styles_JDC__dang-inner-html__a">{description}</div>{tags}'):
+            with self.subTest(layout=layout):
+                self.pages[urlsplit(URL).path] = DETAIL.replace(
+                    '<div class="styles_JDC__dang-inner-html__a">Develop in Java and Spring Boot.</div>', layout)
+                job = self.site.details(card)
+                self.assertEqual(job.description, "Requirements\nStrong Python skills\nSQL\nNice to have\nAzure\nReact")
+                self.assertEqual(job.skills, "Java, Kafka")
+                self.assertEqual(self.site.listing.evaluate("window.calls"), 0)
+        self.site.listing.locator("[class*='dang-inner-html']").evaluate(
+            "element => element.replaceChildren(document.querySelector('[class*=key-skill]'))")
+        empty = self.site._read(card)
+        self.assertEqual((empty.description, empty.status), ("", "unknown"))
+        self.site.listing.locator("[class*='dang-inner-html']").evaluate(
+            """element => element.innerHTML = '<div class="keySkills">Java</div><p>JavaScript only</p>'""")
+        self.assertEqual(self.site._read(card).description, "JavaScript only")
+
     def test_inline_skills_and_changed_walkin_schedule(self):
         job = self.load_job()
         self.site.listing.evaluate("""() => document.body.insertAdjacentHTML("beforeend",

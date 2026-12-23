@@ -308,6 +308,35 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("relocation_cities", profile)
         self.assertNotIn("work_cities", profile)
 
+    def test_tags_do_not_authorize_apply_and_search_still_reads_live_requirements(self):
+        bad = replace(JOB, title="Python Developer", skills="Python, Java", description="")
+        good = replace(bad, title="Software Engineer", url=JOB.url[:-1]+"1", company="Other")
+        self.site.recommended.return_value = [bad, good]
+        self.site.search.return_value = [good, bad]
+        self.site.details.side_effect = lambda card: replace(
+            card, description=("Required: strong Python skills. Nice to have: Azure, Java"
+                               if card.url == bad.url else "Required: Java or Python"))
+        report = self.execute()
+        self.assertEqual(report["counts"], {"skip": 1, "confirmed": 1})
+        self.assertEqual(self.site.apply.call_count, 1)
+        self.assertEqual(self.site.apply.call_args.args[0].url, good.url)
+        self.assertEqual(report["submission_slots_used"], 1)
+        self.assertNotIn(bad.url[-12:], json.loads(self.store.get("history.json")[0]))
+
+    def test_python_preference_and_mixed_title_qualify_once_after_dedicated_java(self):
+        mixed = replace(JOB, title="Java + Python + Cloud", company="Mixed", posted="1 hour ago",
+                        url=JOB.url[:-1]+"1", description="Build distributed systems.")
+        python = replace(mixed, title="Python Developer", company="Preferred", url=JOB.url[:-1]+"2",
+                         description="Python mandatory. Java preferred.", posted="2 hours ago")
+        bonus = replace(python, company="Bonus", url=JOB.url[:-1]+"4", skills="Java, Python",
+                        description="Strong Python skills. Nice to have: Java.")
+        self.site.recommended.return_value = [mixed, python, bonus]
+        self.site.search.return_value = [python, mixed, replace(JOB, posted="20 hours ago")]
+        report = self.execute()
+        self.assertEqual(report["counts"], {"skip": 1, "confirmed": 3})
+        self.assertEqual([call.args[0].company for call in self.site.apply.call_args_list],
+                         ["Example", "Mixed", "Preferred"])
+
     def test_preferred_java_waits_for_required_in_same_city(self):
         optional = replace(JOB, title="Software Engineer", skills="", description="Java or Python",
                            posted="1 hour ago")

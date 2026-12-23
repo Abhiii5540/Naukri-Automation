@@ -2,10 +2,11 @@
 import re
 
 from .matching import (
-    _DEVELOPER, _FULL_STACK, _JAVA_STACK, _NEGATED_STACK, _SOFTWARE_TITLE,
-    _SPECIALIST, _clean, _expanded_role,
+    _DEVELOPER, _FULL_STACK, _JAVA, _JAVA_STACK, _NEGATED_STACK, _SOFTWARE_TITLE,
+    _SPECIALIST, _STACK_LIST, _clean, _expanded_role,
 )
 from .models import Decision
+from .technology import BACKEND, allowed_backends, backends, sections
 
 
 _CONSULTANT = re.compile(r"\bconsultants?\b")
@@ -45,19 +46,37 @@ def _normalize(text: str) -> str:
     return re.sub(r"\b(?:does not|do not|don't|doesn't) (?:use|require|accept) ", "no ", text)
 
 
-def strict_java_role(title: str, requirements: str, filters: dict | None = None) -> Decision | None:
-    """Run after the regular title exclusions, before scoring or any application."""
-    title, requirements = _normalize(title), _normalize(requirements)
-    if _banking_exception(title, requirements, filters or {}):
-        return None
-    positive_title = _NEGATED_STACK.sub(" ", title)
-    positive = _NEGATED_STACK.sub(" ", requirements)
-    if not (_JAVA_STACK.search(positive_title) or _JAVA_STACK.search(positive)):
-        return Decision("skip", "No qualifying Java stack or enabled banking exception.")
-    # A skill tag can contradict the employer's specific wording.
-    if any(_JAVA_STACK.search(m.group()) for m in _NEGATED_STACK.finditer(title + " . " + requirements)):
-        return Decision("review", "Java stack requirements conflict with the listing.")
-    return _expanded_role(positive_title, positive)
+_JAVA_PREFERRED = re.compile(
+    rf"{_JAVA}(?: (?:development|programming))?(?: (?:skills?|experience|knowledge|expertise))?"
+    r"\s*[(\[:\-]?\s*(?:(?:is|are) )?(?:(?:also|highly|strongly|the) )?preferred\b"
+    r"|(?<!not )(?<!never )\bprefer(?:red|ably)?"
+    r"(?: (?:programming )?(?:languages?|skills?|stack|technologies))?"
+    rf"(?: (?:is|are|include|includes))?\s*[:=-]?\s*(?:experience (?:in|with) )?{_JAVA}"
+)
+_PAIR_SEPARATOR = r"\s*(?:[+&,]|\band\b|\bwith\b)\s*"
+_BACKEND_LIST = rf"{BACKEND}(?:{_PAIR_SEPARATOR}{BACKEND})*"
+_JAVA_PAIR = re.compile(
+    rf"{_JAVA}{_PAIR_SEPARATOR}{_BACKEND_LIST}|{_BACKEND_LIST}{_PAIR_SEPARATOR}{_JAVA}"
+)
+_HEADING = re.compile(
+    r"(?:^|(?<= \. ))((?:preferred|mandatory|required|primary)(?: (?:languages?|skills?))?"
+    r"|must[ -]have)\s*[:=-]?\s*\. (?:[-•] )?"
+)
+
+
+def _core_text(description: str, filters: dict) -> str:
+    text = " . ".join(_normalize(line) for line in description.splitlines() if line.strip())
+    # Attach a standalone field label to its first line, without joining
+    # unrelated statements such as "AWS preferred" and "Java exposure".
+    text = _HEADING.sub(r"\1: ", text)
+    core, preferred = sections(text, _STACK_LIST)
+    if filters.get("skill_evidence") == "full_listing":
+        core = text
+    # Normalize the heading to the same evidence as inline "Java preferred".
+    # Don't import unrelated skills from a preferred qualifications list.
+    if re.search(_JAVA, _NEGATED_STACK.sub(" ", preferred)):
+        core += " . java preferred"
+    return core
 
 
 _PREFERENCE = re.compile(
@@ -65,8 +84,7 @@ _PREFERENCE = re.compile(
     r"bonus|a plus|one of|any of|either)\b"
 )
 _OTHER_LANGUAGE = re.compile(
-    r"\b(?:go|golang|python|javascript|typescript|node[. -]?js|kotlin|scala|php|ruby|"
-    r"rust|dotnet|csharp|perl|swift)\b|\.net\b|\bc(?:#|\+\+)"
+    rf"{BACKEND}|\b(?:javascript|typescript|node[. -]?js|kotlin|swift)\b"
 )
 _CHOICE = re.compile(
     rf"(?:\bor\b|/|\|)\s*{_JAVA_STACK.pattern}|{_JAVA_STACK.pattern}\s*(?:\bor\b|/|\|)"
@@ -76,6 +94,92 @@ _REQUIRED = re.compile(
     rf"\s*[:=-]?\s*{_JAVA_STACK.pattern}|{_JAVA_STACK.pattern} (?:is )?(?:mandatory|required|a must)\b"
 )
 
+# A choice is different from a second mandatory language. Require an actual
+# choice of languages, not just an "or" elsewhere in a paragraph.
+_LANGUAGE = rf"(?:{_JAVA_STACK.pattern}|{_OTHER_LANGUAGE.pattern})"
+_LANGUAGE_LIST = re.compile(
+    rf"{_LANGUAGE}(?:\s*(?:,\s*(?:or\s+)?|\bor\b|/|\|)\s*{_LANGUAGE})+"
+)
+_NOT_REQUIRED = re.compile(
+    rf"\b(?:no|without|not)\s+(?:prior )?(?:knowledge of |experience (?:in|with) )?{BACKEND}"
+    rf"|{BACKEND}\s+(?:skills? |experience )?(?:is |are )?not (?:mandatory|required|needed)\b"
+)
+_BACKEND_FOCUS = re.compile(
+    r"\b(?:strong|advanced|expert|solid|extensive|deep|excellent|proficient|proficiency|expertise|"
+    r"must (?:have|know|be)|mandatory|required|primary|hands[ -]on)"
+    r"(?: (?:hands[ -]on|skills?|experience|proficiency|programming|expertise|knowledge|"
+    r"language|development|coding|proficient|in|using|of|with|is|be|a|an|as)){0,6}"
+    rf"\s*[:=-]?\s*{_BACKEND_LIST}|"
+    rf"{_BACKEND_LIST}\s*[:=-]?\s*(?:(?:development|programming|coding|skills?|proficiency|experience|"
+    r"expertise|knowledge|is|are|as)\s+){0,4}\(?(?:mandatory|required|a must|primary|only)\b"
+)
+
+
+def _remove_choices(text: str) -> tuple[str, bool]:
+    """Mask only the actual alternatives, keeping independent requirements."""
+    chunks, start = [], 0
+    for match in _LANGUAGE_LIST.finditer(text):
+        options = match.group()
+        if (_JAVA_STACK.search(options) and _OTHER_LANGUAGE.search(options)
+                and (re.search(r"\bor\b|[/|]", options)
+                     or re.search(r"\b(?:one of|any of|either)\b", text[max(0, match.start()-55):match.start()]))):
+            chunks.append(text[start:match.start()])
+            start = match.end()
+    return " language ".join([*chunks, text[start:]]), bool(chunks)
+
+
+def strict_java_role(title: str, requirements: str, filters: dict | None = None, *,
+                     tags: str = "") -> Decision | None:
+    """Separate the employer's primary work from optional skills and search tags."""
+    title = _normalize(title)
+    filters = filters or {}
+    core = _core_text(requirements, filters)
+    if _banking_exception(title, core, filters):
+        return None
+    positive_title = _NEGATED_STACK.sub(" ", title)
+    positive = _NEGATED_STACK.sub(" ", core)
+    named = bool(_JAVA_STACK.search(positive_title))
+    in_body = bool(_JAVA_STACK.search(positive))
+    tagged = bool(_JAVA_STACK.search(_normalize(tags)))
+    negated = any(_JAVA_STACK.search(m.group()) for m in _NEGATED_STACK.finditer(title + " . " + core))
+    if negated and (named or in_body or tagged):
+        return Decision("review", "Java stack requirements conflict with the listing.")
+    if not (named or in_body):
+        if not negated and _JAVA_STACK.search(_normalize(requirements)):
+            return Decision("skip", "Java stack appears only in optional or secondary skills.")
+        if tagged:
+            return Decision("skip", "Java stack appears only in Key Skills, outside the role requirements.")
+        return Decision("skip", "No qualifying Java stack or enabled banking exception.")
+
+    # A language choice ("Java or Go") differs from a second mandatory
+    # language. Keep independent requirements visible even after a choice.
+    remaining, has_choice = _remove_choices(positive)
+    title_rest, title_choice = _remove_choices(positive_title)
+    remaining = _NOT_REQUIRED.sub(" ", remaining)
+    prefers_java = _JAVA_PREFERRED.search(positive_title) or _JAVA_PREFERRED.search(positive)
+    preferred = allowed_backends(filters, "java_preferred_with") if prefers_java else set()
+    for match in _BACKEND_FOCUS.finditer(title_rest + " . " + remaining):
+        if backends(match.group()) - preferred:
+            return Decision("skip", "The role requires strong or primary skills in another backend language.")
+
+    # An unclear mix may be accepted independently of a mandatory backend.
+    # Only a direct Java pairing counts, never mere co-occurrence in prose.
+    title_languages = backends(title_rest)
+    mixed = set()
+    if re.search(_JAVA, title_rest):
+        mixed.update(title_languages)
+    for pair in _JAVA_PAIR.finditer(remaining):
+        mixed.update(backends(pair.group()))
+    if not (_REQUIRED.search(positive_title) or _REQUIRED.search(positive)):
+        if mixed - preferred - allowed_backends(filters, "java_mixed_with"):
+            return Decision("review", "Mixed backend role. Verify which languages are mandatory.")
+    if title_languages - preferred - mixed and not (has_choice or title_choice):
+        if not named:
+            return Decision("review", "Another language leads the title. Verify that Java is an accepted alternative.")
+        if requirements.strip() and not in_body:
+            return Decision("review", "Mixed backend title. Verify which languages are mandatory.")
+    return _expanded_role(positive_title, positive)
+
 
 def _alternative(clause: str) -> bool:
     # "Java or Python required" is a choice. "Java required, React or Node.js
@@ -84,23 +188,27 @@ def _alternative(clause: str) -> bool:
         return True
     if _REQUIRED.search(clause):
         return False
-    return bool(_PREFERENCE.search(clause) or (
+    return bool(_PREFERENCE.search(clause) or _JAVA_PAIR.search(clause) or (
         _OTHER_LANGUAGE.search(clause) and re.search(r",\s*[^,;]+?\bor\b", clause)
     ))
 
 
 def java_priority(title: str, requirements: str, filters: dict | None = None) -> int:
-    """Rank primary matches above alternatives while keeping report scores independent."""
-    if filters and filters.get("custom_titles"):
+    """Order already eligible jobs without changing the comparison scores."""
+    filters = filters or {}
+    if filters.get("custom_titles"):
         return 2
-    title, requirements = _normalize(title), _normalize(requirements)
-    if _banking_exception(title, requirements, filters or {}):
+    title = _normalize(title)
+    requirements = _core_text(requirements, filters)
+    if _banking_exception(title, requirements, filters):
         return 2
     title = _NEGATED_STACK.sub(" ", title)
+    if re.search(_JAVA, title) and backends(title) and not _REQUIRED.search(title):
+        return 1
     if _JAVA_STACK.search(title):
         return 1 if _alternative(title) else 2
     # A simple 'Java' tag should not overrule 'Java or Python' in the actual JD.
-    # Split at sentence boundaries, keeping the dots in .NET, React.js or Node.js.
+    # Split at sentence boundaries, not the dots in .NET, React.js or Node.js.
     best = 0
     for clause in re.split(r"[;!?]|\.\s", _NEGATED_STACK.sub(" ", requirements)):
         if _JAVA_STACK.search(clause):

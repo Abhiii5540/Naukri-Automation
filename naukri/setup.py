@@ -13,6 +13,7 @@ from pathlib import Path
 from .run import ROOT, validate_config
 from .locations import valid_location
 from .storage import LocalStore
+from .technology import SUPPORTED_BACKENDS
 
 
 def _answer(label, default=None):
@@ -55,6 +56,26 @@ def _locations():
         if all(valid_location(city) for city in cities):
             return cities, bool(cities) and _yes_no("Only apply in these locations?", True)
         print("Enter one city name per item, e.g. Pune, Remote, Jaipur.")
+
+
+def _skill_evidence(default):
+    print("1. Job title and requirements, excluding optional sections")
+    print("2. Also include Key Skills tags")
+    print("3. Include the full listing, including tags and optional sections")
+    choice = _number("Where should skills count? Enter 1, 2 or 3", 1, 3, default, whole=True)
+    return ("requirements", "requirements_and_tags", "full_listing")[choice - 1]
+
+
+def _languages(label):
+    supported = {name.casefold(): name for name in SUPPORTED_BACKENDS}
+    while True:
+        value = _answer(label, "Python").casefold()
+        if value == "none":
+            return []
+        names = _terms(value)
+        if names and all(name in supported for name in names):
+            return [supported[name] for name in names]
+        print("Choose languages from the list above or type none.")
 
 
 def _read_pdf(path):
@@ -119,12 +140,25 @@ def configure(root=ROOT, *, replace_pdf=False):
                        minimum_lpa=pay, preferred_lpa=round(pay+1, 2), preferred_max_lpa=round(pay+3, 2))
         run = dict(max_submissions=limit, max_per_employer=cap)
         if titles:
-            skills = _terms(_answer("Require any of these skills, comma-separated (Enter for none)", ""))
-            filters.update(custom_titles=titles, custom_skills=skills, preferred_skills=skills)
+            skills = _terms(_answer("Skills to match, comma-separated (Enter for none)", ""))
+            filters.update(custom_titles=titles, custom_skills=skills, preferred_skills=skills,
+                           skill_evidence=_skill_evidence(3) if skills else "full_listing")
+            if len(skills) > 1 and _yes_no("Require all listed skills?", False):
+                filters["custom_skill_match"] = "all"
             run.update(queries=titles, additional_queries=[], salary_queries=[], priority_queries=titles)
         else:
             filters["require_java"] = _yes_no("Require Java or a Java framework for development roles?", True)
             if filters["require_java"]:
+                print("By default, Java or a Java framework must appear in the title or requirements.")
+                print("This includes mandatory Python with Java preferred and unclear Java + Python roles.")
+                if _yes_no("Customize Java matching?", False):
+                    filters["skill_evidence"] = _skill_evidence(1)
+                    print("Supported languages and frameworks include", ", ".join(SUPPORTED_BACKENDS))
+                    print("Enter comma-separated languages or type none to turn off either allowance.")
+                    filters["java_preferred_with"] = _languages(
+                        "Allow these required languages when Java is preferred")
+                    filters["java_mixed_with"] = _languages(
+                        "Allow these languages alongside Java when priority is unclear")
                 filters["allow_flexcube"] = _yes_no("Also include FLEXCUBE roles without Java?", False)
                 filters["allow_banking_consultants"] = _yes_no("Also include banking consultants without Java?", False)
                 additional = tomllib.loads(text)["run"]["additional_queries"]

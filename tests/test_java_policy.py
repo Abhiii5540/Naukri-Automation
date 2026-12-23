@@ -19,10 +19,14 @@ class JavaPolicyTests(unittest.TestCase):
         for skill in ("Java", "Core Java 21", "Java17", "J2EE", "J2SE", "Spring", "Spring Boot",
                       "SpringBoot", "Spring MVC", "Hibernate"):
             with self.subTest(skill=skill):
-                for job in (replace(JOB, title=f"{skill} Developer"), replace(JOB, skills=skill),
+                for job in (replace(JOB, title=f"{skill} Developer"), replace(JOB, description=skill),
                             replace(JOB, title="Full Stack Developer", description=f"{skill}, React and Node.js")):
                     self.assertEqual(evaluate(job, FILTERS).action, "apply")
                     self.assertEqual(evaluate_external(job, FILTERS).action, "review")
+                tagged = replace(JOB, skills=skill)
+                self.assertEqual(evaluate(tagged, FILTERS).action, "skip")
+                with_tags = dict(FILTERS, skill_evidence="requirements_and_tags")
+                self.assertEqual(evaluate(tagged, with_tags).action, "apply")
 
     def test_no_unrelated_fallback_in_java_mode(self):
         for title, description in (
@@ -56,10 +60,10 @@ class JavaPolicyTests(unittest.TestCase):
 
     def test_exceptions_are_independent_and_configurable(self):
         flex = replace(JOB, title="FLEXCUBE Developer", skills="PL/SQL")
-        bank = replace(JOB, title="Technical Consultant", skills="Core banking implementation")
+        bank = replace(JOB, title="Technical Consultant", description="Core banking implementation")
         enabled = dict(FILTERS, allow_flexcube=True, allow_banking_consultants=True)
         for job in (flex, bank, replace(JOB, title="Banking Consultant"),
-                    replace(JOB, title="Technical Consultant", skills="FCUBS")):
+                    replace(JOB, title="Technical Consultant", description="FCUBS")):
             self.assertEqual(evaluate(job, FILTERS).action, "skip")
             self.assertEqual(java_priority(*role_evidence(job, FILTERS)), 0)
             self.assertEqual(evaluate(job, enabled).action, "apply")
@@ -74,7 +78,13 @@ class JavaPolicyTests(unittest.TestCase):
                             ("Technical Consultant", "No FLEXCUBE."),
                             ("Technical Consultant", "Non-banking products"),
                             ("FLEXCUBE Trainer", "FCUBS")):
-            self.assertEqual(evaluate(replace(JOB, title=title, skills=text), enabled).action, "skip")
+            self.assertEqual(evaluate(replace(JOB, title=title, description=text), enabled).action, "skip")
+
+    def test_banking_tag_needs_both_exception_and_tag_permission(self):
+        tagged = replace(JOB, title="Technical Consultant", skills="FCUBS")
+        enabled = dict(FILTERS, allow_flexcube=True)
+        self.assertEqual(evaluate(tagged, enabled).action, "skip")
+        self.assertEqual(evaluate(tagged, dict(enabled, skill_evidence="requirements_and_tags")).action, "apply")
 
     def test_required_beats_preferred_without_disqualifying_alternatives(self):
         cases = (("Java required, React or Node.js preferred", 2), ("Java or Python required", 1),

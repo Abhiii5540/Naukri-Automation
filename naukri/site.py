@@ -79,6 +79,7 @@ _DESCRIPTION = (
     "[class*='dang-inner-html'], .job-desc, [class*='job-description'], "
     "[class*='job-desc-container'], [class*='job-desc-content']"
 )
+_SKILLS = "[class*='key-skill'], .keySkills"
 _BUTTONS = (
     "button#apply-button:visible, button.apply-button:visible, "
     "[class*='apply-button-container'] button:visible, "
@@ -144,12 +145,46 @@ def _one(page: Page, selectors: str) -> str:
     return ""
 
 
+def _description(page: Page) -> str:
+    """Keep employer headings and bullets on separate lines, without skill chips."""
+    for css in _DESCRIPTION.split(","):
+        loc = page.locator(css.strip() + ":visible").first
+        if not loc.count():
+            continue
+        # Some fallback wrappers include Key Skills inside the description.
+        # Read the rendered text without changing the listing's DOM.
+        text = loc.evaluate(r"""(root, selector) => {
+            if (root.closest(selector)) return '';
+            if (!root.querySelector(selector)) return root.innerText;
+            // Skip the actual tag nodes. The same words may appear in the JD.
+            const parts = [];
+            function read(node) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    parts.push(node.data.replace(/\s+/g, ' '));
+                    return;
+                }
+                if (node.nodeType !== Node.ELEMENT_NODE || node.matches(selector)) return;
+                const style = getComputedStyle(node);
+                if (style.display === 'none' || style.visibility === 'hidden') return;
+                const line = node.tagName === 'BR' || !['inline', 'contents'].includes(style.display);
+                if (line) parts.push('\n');
+                for (const child of node.childNodes) read(child);
+                if (line) parts.push('\n');
+            }
+            read(root);
+            return parts.join('');
+        }""", _SKILLS)
+        if text.strip():
+            return "\n".join(_clean(line) for line in text.splitlines() if line.strip())
+    return ""
+
+
 def _listing_skills(page: Page) -> str:
     """Preserve boundaries between inline chips, including multi-word skills."""
-    scope = page.locator("[class*='key-skill']:visible, .keySkills:visible").first
+    scope = page.locator(f":is({_SKILLS}):visible").first
     tags = scope.locator("a:visible, [class*='chip']:visible").all_inner_texts()
     labels = dict.fromkeys(_clean(t) for t in tags if t.strip())
-    return ", ".join(labels) or _one(page, "[class*='key-skill'], .keySkills")
+    return ", ".join(labels) or _one(page, _SKILLS)
 
 
 def _event_schedule(page: Page) -> str:
@@ -617,7 +652,7 @@ class Naukri:
             raise SiteError("Listing title or employer could not be verified against the search card.")
         if company and company.casefold() != _clean(card.company).casefold():
             raise SiteError("Listing employer differs from the search card.")
-        desc = _one(p, _DESCRIPTION)
+        desc = _description(p)
         status = self._status()
         if status == "direct" and not desc:
             status = "unknown"
@@ -645,7 +680,7 @@ class Naukri:
             for _ in self._poll(self.listing):
                 if self._status() == "closed":
                     return replace(card, status="closed")
-                if _one(self.listing, _TITLE) and _one(self.listing, _DESCRIPTION) and self._status() != "unknown":
+                if _one(self.listing, _TITLE) and _description(self.listing) and self._status() != "unknown":
                     break
             self._current = self._read(card)
             return self._current

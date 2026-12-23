@@ -8,7 +8,7 @@ After a successful preview, you can run it once or schedule it for **8 AM IST**.
 
 1. **Résumé refresh.** The app checks your profile and application history. If you're below your daily limit, it re-uploads your approved PDF and verifies the upload.
 2. **Job search.** The app checks recommendations and keyword searches together. New installations prioritize the last **72 hours**. If slots remain, it checks day 4, then day 5 and so on. [Choose your own posting window](#choose-how-far-back-to-search) or set a firm cutoff.
-3. **Matching.** Choose a Java-focused search or supply your own titles and skills. Set your preferred cities and decide whether to exclude other places. Experience and salary filters apply at every age. Expired walk-ins are skipped.
+3. **Matching.** [Choose which technologies count](#technology-matching) and where they must appear. For example, a Python role that explicitly prefers Java can qualify while one with Java only in Key Skills gets skipped. You can also supply your own titles and skills. Location, experience, pay and expired walk-in checks still apply.
 4. **Applications.** It skips known duplicates, prioritizes different employers and uses your saved answers for supported recruiter questions. The default limits are five applications per day and one per employer. You can adjust both.
 5. **Daily report.** Open the report from the Windows notification to see what was confirmed or skipped and why. A checklist flags jobs on employer websites, unanswered questions and uncertain submissions.
 
@@ -75,7 +75,8 @@ Double-click **Setup.cmd**. It creates `.venv`, installs [Playwright](requiremen
 | Daily limit | `5` | Reserves at most five slots, including applications already seen today |
 | Roles per employer | `1` | Prioritizes different companies |
 | Custom job titles | Press Enter | Uses the built-in developer and consultant rules. Enter titles for [custom matching](#custom-roles) |
-| Require Java or a Java framework? | `yes` | Requires evidence in the title, skills or description |
+| Require Java or a Java framework? | `yes` | Looks for Java or its ecosystem in the title or job description |
+| Customize Java matching? | `no` | Keeps the [default technology rules](#technology-matching). Choose `yes` to select evidence and language combinations |
 | FLEXCUBE and banking exceptions | `no` to each | Optionally allow either type of role without Java |
 
 Type **YES** to save. The wizard creates `config.toml` and `private/approved.pdf`. It leaves your original PDF in place. The app checks the local fingerprint before using the copy. It can verify the filename visible on Naukri, so make sure the contents match too.
@@ -117,6 +118,45 @@ The minimum salary filter and the expected salary response are separate. Listing
 
 Edit **`config.toml`** in the project folder. Use [config.example.toml](config.example.toml) as a reference. Replace the keys in the existing `[filters]` and `[run]` sections. Keep the other settings, including `[account]`, and avoid duplicate headings or keys. Run **Sign-in.cmd** again to preview your changes before going live.
 
+### Technology matching
+
+**Using the Java defaults?** The app reads the title and job description for each candidate from recommendations and searches. It checks where a skill appears. An explicit preference for Java counts. A Java tag or a mention under “Nice to have” alone does not.
+
+| What the employer says | Default Java decision when the other filters pass |
+| --- | --- |
+| Java required, Spring Boot and REST APIs | Eligible, with priority over language alternatives when other priorities tie |
+| Java or Python | Eligible because Java is an accepted alternative |
+| Python mandatory, Java preferred | Eligible through `java_preferred_with` |
+| Java + Python + Cloud, with no clear primary language | Eligible through `java_mixed_with` |
+| Strong Python required, Java only in Key Skills or under “Nice to have” | Skipped |
+| Java + Go, with no clear primary language | Manual review unless you add Go to `java_mixed_with` |
+| JavaScript and React only | Skipped. JavaScript is a separate language |
+
+**First setup** — Choose **Customize Java matching? → yes** to change the defaults. Pick where to look for skills, then enter two comma-separated lists. Press Enter to keep Python in each list or type `none` to clear a list.
+
+**Already installed?** Keep your private `config.toml`. Edit or add these keys once under its existing `[filters]` heading. Java mode uses the following defaults when these keys are missing.
+
+```toml
+skill_evidence = "requirements"
+java_preferred_with = ["Python"]
+java_mixed_with = ["Python"]
+```
+
+The lists are independent. For example, set `java_preferred_with = []` and `java_mixed_with = ["Python", "Go"]` to skip jobs that require Python even when Java is preferred, while accepting unclear Java + Python and Java + Go combinations. A clear requirement for a different backend still needs an explicit Java preference and permission in the first list. Clearing both lists leaves genuine alternatives such as “Java or Python” eligible.
+
+Both lists accept `Python`, `Go`, `PHP`, `Ruby`, `Rust`, `C#`, `.NET`, `Scala`, `C++`, `Perl`, `Django`, `Laravel` and `Rails`. For a different primary stack, use [custom roles](#custom-roles).
+
+| Wizard choice | `skill_evidence` | Where the app looks for skills |
+| --- | --- | --- |
+| 1 | `"requirements"` | Title, responsibilities, requirements and explicit preferences. Default for Java |
+| 2 | `"requirements_and_tags"` | The above plus Key Skills tags |
+| 3 | `"full_listing"` | Title, tags and the whole description, including optional sections. Default for custom roles |
+
+These rules use wording and section headings. The app can miss context when an employer formats a listing unusually. Tags can still contribute to ranking and report scores even when they cannot qualify a job.
+
+> [!IMPORTANT]
+> After upgrading an existing Java setup, run **Sign-in.cmd** and review `Reports\preview.html` before the next live run. The updated Java rules require a fresh preview, even if your configuration file hasn't changed. A preview leaves your résumé and applications untouched.
+
 ### Java and banking example
 
 This example targets Java development and two kinds of banking work. Change the list of cities, their order, the posting windows and the daily limits to suit your search. The wizard leaves both banking exceptions off unless you opt in.
@@ -126,6 +166,9 @@ This example targets Java development and two kinds of banking work. Change the 
 custom_titles = []
 custom_skills = []
 require_java = true
+skill_evidence = "requirements"
+java_preferred_with = ["Python"]
+java_mixed_with = ["Python"]
 allow_flexcube = true
 allow_banking_consultants = true
 preferred_locations = ["Bengaluru", "Remote", "Gurugram", "Noida", "Delhi", "Hyderabad"]
@@ -198,7 +241,9 @@ You can skip this command and let the next scheduled run use your previewed sett
 
 ### Custom roles
 
-Enter `Data Analyst, BI Analyst` in the wizard and `SQL, Power BI` at the skills prompt. A nonempty `custom_titles` list replaces the built-in Java and consulting rules. The same age, location, pay and experience checks still apply. A title must contain at least one title phrase. If skills are specified, at least one must appear in the title, skills or description. Excluded title terms take precedence. Matching is case-insensitive and uses literal words and phrases, so include variants when needed.
+Enter `Data Analyst, BI Analyst` in the wizard and `SQL, Power BI` at the skills prompt. Pick [where skills count](#technology-matching). When asked **Require all listed skills?**, choose `no` for either SQL or Power BI, or `yes` to require both. An empty skills list skips the skill check.
+
+A nonempty `custom_titles` list replaces the built-in Java and consulting rules. At least one title phrase must match. Excluded titles take precedence. Matching uses case-insensitive literal words and phrases, so include variants when needed. Age, location, pay and experience checks still apply.
 
 To edit manually, replace the relevant keys in the existing sections of `config.toml`. Avoid duplicating section headings or keys.
 
@@ -206,6 +251,8 @@ To edit manually, replace the relevant keys in the existing sections of `config.
 [filters]
 custom_titles = ["Data Analyst", "BI Analyst"]
 custom_skills = ["SQL", "Power BI"]
+custom_skill_match = "any"  # Use "all" to require both SQL and Power BI
+skill_evidence = "full_listing"
 require_java = false
 preferred_locations = ["Jaipur", "Remote"]
 restrict_locations = true
